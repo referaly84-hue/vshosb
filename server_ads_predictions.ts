@@ -2268,6 +2268,18 @@ export function getAdsgramBlocks(db: any): Record<string, string> {
   return out;
 }
 
+export function ensureAdsgramBlocksSyncedToCode(db: any, force = false): boolean {
+  if (!db) return false;
+  db.settings ||= {};
+  if (!force && db.settings.adsgramBlocksSyncedV2) return false;
+  db.settings.adsgramBlocks ||= {};
+  for (const b of ADSGRAM_BLOCKS) {
+    db.settings.adsgramBlocks[b.key] = b.defaultBlockId;
+  }
+  db.settings.adsgramBlocksSyncedV2 = true;
+  return true;
+}
+
 function cleanClientId(raw: any): string {
   const s = String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
   return s || 'anon';
@@ -7259,7 +7271,9 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
     const db = ctx.getDb();
     db.settings ||= {};
     const b = req.body || {};
-    if (b.adsgramBlocks && typeof b.adsgramBlocks === 'object') {
+    if (b.resetAdsgramBlocks) {
+      ensureAdsgramBlocksSyncedToCode(db, true);
+    } else if (b.adsgramBlocks && typeof b.adsgramBlocks === 'object') {
       db.settings.adsgramBlocks ||= {};
       for (const def of ADSGRAM_BLOCKS) {
         if (def.key === 'player_talk') {
@@ -7271,6 +7285,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
           if (val) db.settings.adsgramBlocks[def.key] = val;
         }
       }
+      db.settings.adsgramBlocksSyncedV2 = true;
     }
     if (b.requireAdsgramS2S !== undefined) {
       db.settings.requireAdsgramS2S = !!b.requireAdsgramS2S;

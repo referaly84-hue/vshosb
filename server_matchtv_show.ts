@@ -571,8 +571,9 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
         lastShowAirDate: "",
         lastDaytimePosterDate: "",
         lastDaytimeShowAirDate: "",
+        singleRoundModeV1: true,
         scheduleConfig: {
-          secondSlotMode: "auto_on_round_or_time",
+          secondSlotMode: "disabled",
           secondSlotTime: "18:00",
           posterLeadMinutes: 4,
         },
@@ -592,10 +593,14 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     db.matchTvShows.scheduleConfig = {
       secondSlotMode: ["auto_on_round_or_time", "fixed_time", "disabled"].includes(sc.secondSlotMode)
         ? sc.secondSlotMode
-        : "auto_on_round_or_time",
+        : "disabled",
       secondSlotTime: normalizeHHMM(sc.secondSlotTime, "18:00"),
       posterLeadMinutes: Math.max(1, Math.min(30, Number(sc.posterLeadMinutes || 4))),
     };
+    if (!db.matchTvShows.singleRoundModeV1) {
+      db.matchTvShows.scheduleConfig.secondSlotMode = "disabled";
+      db.matchTvShows.singleRoundModeV1 = true;
+    }
     return db.matchTvShows as {
       episodes: MatchTvEpisode[];
       expertStats: Record<

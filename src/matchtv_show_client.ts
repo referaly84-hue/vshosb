@@ -837,7 +837,7 @@ async function renderMatchTvPage(appEl: HTMLElement) {
     const statsById = new Map<string, any>(leaderboard.map((r: any) => [r.expertId, r]));
     const availableRounds: any[] = Array.isArray(data?.availablePlayedRounds) ? data.availablePlayedRounds : [];
     const catalogById = getCatalogMap();
-    const sc = data?.scheduleConfig || { secondSlotMode: "auto_on_round_or_time" };
+    const sc = data?.scheduleConfig || { secondSlotMode: "disabled" };
     const doubleInfo = data?.doubleRoundInfo || { isDoubleRoundDay: false };
 
     if (availableRounds.length && !availableRounds.some((r) => r.roundKey === selectedRoundKey)) {
@@ -1434,7 +1434,7 @@ async function renderAdminTvTab(ab: HTMLElement, _ov: any, _re: () => void) {
 
   const drawAdmin = () => {
     if (!ab.isConnected) return;
-    const sc = data?.scheduleConfig || { secondSlotMode: "auto_on_round_or_time", secondSlotTime: "18:00", posterLeadMinutes: 4 };
+    const sc = data?.scheduleConfig || { secondSlotMode: "disabled", secondSlotTime: "18:00", posterLeadMinutes: 4 };
     const doubleInfo = data?.doubleRoundInfo || { isDoubleRoundDay: false };
     const expertsCatalog: any[] = Array.isArray(data?.expertsCatalog) ? data.expertsCatalog : [];
     const leaderboard: any[] = Array.isArray(data?.expertLeaderboard) ? data.expertLeaderboard : [];
@@ -1787,7 +1787,7 @@ async function renderAdminTvTab(ab: HTMLElement, _ov: any, _re: () => void) {
     const saveBtn = document.getElementById("adm_tv_save_sched") as HTMLButtonElement | null;
     if (saveBtn) {
       saveBtn.onclick = async () => {
-        const secondSlotMode = modeEl?.value || "auto_on_round_or_time";
+        const secondSlotMode = modeEl?.value || "disabled";
         const secondSlotTime = timeEl?.value || "18:00";
         saveBtn.disabled = true;
         try {

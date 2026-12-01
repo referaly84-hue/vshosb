@@ -6841,7 +6841,11 @@ function applyLastTransferAdCooldown(clubId) {
   }
 }
 
-async function ensureTransferAdProof(title, subtitle = 'Просмотрите короткую рекламу Adsgram (int-62816) перед отправкой трансферной заявки.') {
+async function ensureTransferAdProof(title, subtitle) {
+  if (!subtitle) {
+    const blkId = S.st?.settings?.adsgramBlocks?.transfer_request || 'int-62816';
+    subtitle = `Просмотрите короткую рекламу Adsgram (${blkId}) перед отправкой трансферной заявки.`;
+  }
   const cdLeft = getTransferCooldownLeftMs();
   if (cdLeft > 0) {
     toast(`Перерыв на рекламу (1 мин): подождите ещё ${fmtTrCd(cdLeft)}.`, true);

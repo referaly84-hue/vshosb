@@ -4766,7 +4766,7 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
     } else if (ADM_ADS_SUBTAB === 'settings') {
       const defs: any[] = cfg.defs || [];
       const blocksMap = cfg.blocks || {};
-      const categories = ['sponsors', 'predictions', 'friendly', 'national', 'interview', 'transfers', 'morale'];
+      const categories = ['sponsors', 'predictions', 'friendly', 'national', 'interview', 'transfers', 'morale', 'logistics'];
 
       bodyHtml = `
         <div class="panel">
@@ -4850,7 +4850,10 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
           </div>
 
           <div class="row sp" style="margin-top:14px;flex-wrap:wrap;gap:10px">
-            <button type="button" class="btn" id="adcab_save_cfg">💾 Сохранить настройки рекламы</button>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn" id="adcab_save_cfg">💾 Сохранить настройки рекламы</button>
+              <button type="button" class="btn alt sm" id="adcab_reset_blocks">🔄 Сбросить Block ID по умолчанию</button>
+            </div>
             <button type="button" class="btn alt sm" id="adcab_award_pred">🏆 Выдать призы Топ-3 Лиги прогнозов за сезон</button>
           </div>
         </div>
@@ -5060,6 +5063,18 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
               linkniEnabled,
             }),
           'Настройки рекламы сохранены'
+        );
+        renderAdminAdsTab(ab, ov, _reloadAdmin);
+      };
+    }
+
+    const resetBlocksBtn = document.getElementById('adcab_reset_blocks');
+    if (resetBlocksBtn) {
+      resetBlocksBtn.onclick = async () => {
+        if (!confirm('Сбросить все Adsgram Block ID к значениям по умолчанию из server_ads_predictions.ts?')) return;
+        await act(
+          () => api('/admin/ads/settings', { resetAdsgramBlocks: true }),
+          'Block ID сброшены к значениям по умолчанию'
         );
         renderAdminAdsTab(ab, ov, _reloadAdmin);
       };
