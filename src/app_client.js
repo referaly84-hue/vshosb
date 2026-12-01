@@ -4546,12 +4546,22 @@ async function pgFixtures(app, comp = 'rpl', round) {
   const adminRoundShiftBar = (S.me?.role === 'admin' && list.length && !isNationalComp) ? (() => {
     const firstActive = list.find(f => f.status !== 'done') || list[0];
     const curRd = firstActive?.realDate || firstActive?.date || '';
+    const curRt = firstActive?.realTime || firstActive?.time || '19:00';
     return `<div class="panel" style="margin-bottom:12px;padding:10px 14px;background:var(--soft);border:1px solid var(--line)">
       <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
         <span class="small"><b>Перенос всего тура (реальное время):</b></span>
         <input type="date" id="fx_round_real_date" value="${e(curRd)}" style="width:155px" title="Новая дата реального времени (МСК) для всего тура">
         <button class="btn alt sm" id="fx_btn_move_round_date" title="Перенести весь тур на выбранную дату, оставив время каждого матча прежним">📅 Перенести весь тур</button>
         <span class="small muted">время каждого матча сохранится</span>
+      </div>
+      <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)">
+        <span class="small"><b>Время всего тура (МСК):</b></span>
+        <button class="btn alt sm" data-fx-rslot="morning" title="Расставить матчи тура на утро (09:00–11:45 МСК)">🌅 Утро</button>
+        <button class="btn alt sm" data-fx-rslot="afternoon" title="Расставить матчи тура на обед (12:30–15:30 МСК)">☀️ Обед</button>
+        <button class="btn alt sm" data-fx-rslot="evening" title="Расставить матчи тура на вечер (17:30–21:00 МСК)">🌆 Вечер</button>
+        <button class="btn alt sm" data-fx-rslot="night" title="Расставить матчи тура на ночь (22:00–23:45 МСК)">🌙 Ночь</button>
+        <input type="time" id="fx_round_real_time" value="${e(curRt)}" style="width:110px" title="Точное время (МСК) сразу для всех несыгранных матчей тура">
+        <button class="btn alt sm" id="fx_btn_move_round_time" title="Поставить указанное время сразу всем несыгранным матчам тура">🕒 Всем</button>
       </div>
     </div>`;
   })() : '';
@@ -4599,6 +4609,32 @@ async function pgFixtures(app, comp = 'rpl', round) {
       const r = await act(
         () => api('/admin/round/real-date', { comp, label: cur, ids: list.map(f => f.id), realDate: rDate }),
         res => `Тур перенесён на ${fmtD(rDate)} (матчей: ${res.updated}, время сохранено)`
+      );
+      if (r) {
+        S.st = await api('/state');
+        pgFixtures(app, comp, round);
+      }
+    };
+  }
+  app.querySelectorAll('[data-fx-rslot]').forEach(b => b.onclick = async () => {
+    const slot = b.dataset.fxRslot;
+    const r = await act(
+      () => api('/admin/round/real-time', { comp, label: cur, ids: list.map(f => f.id), slot }),
+      res => `Время тура: ${res.slotLabel} (матчей обновлено: ${res.updated})`
+    );
+    if (r) {
+      S.st = await api('/state');
+      pgFixtures(app, comp, round);
+    }
+  });
+  const btnFxMoveTime = $('#fx_btn_move_round_time');
+  if (btnFxMoveTime) {
+    btnFxMoveTime.onclick = async () => {
+      const rt = ($('#fx_round_real_time')?.value || '').trim();
+      if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(rt)) return toast('Укажите время в формате ЧЧ:ММ', true);
+      const r = await act(
+        () => api('/admin/round/real-time', { comp, label: cur, ids: list.map(f => f.id), realTime: rt }),
+        res => `Время ${res.slotLabel} МСК поставлено всему туру (матчей: ${res.updated})`
       );
       if (r) {
         S.st = await api('/state');
@@ -14578,7 +14614,7 @@ async function pgAdmin(app) {
         <button class="btn" id="btn_delete_schedule" style="background:#dc2626;color:#fff;font-weight:700" title="Удалить расписание сезона">🗑️ Удаление расписания</button>
       </div>
       <div class="row" style="flex-wrap:wrap;gap:10px;align-items:center;background:var(--soft);padding:8px 12px;border-radius:6px;border:1px solid var(--line)">
-        <span class="small"><b>Реальное время (1 тур в день):</b> старт с даты (по умолчанию = дата начала сезона):</span>
+        <span class="small"><b>Реальное время:</b> старт с даты (Суперкубок 1-м, РПЛ и Кубок в разные дни, ФНЛ параллельно):</span>
         <input id="real_sd" type="date" value="${e(ov.settings.realStartDate || '')}" style="width:150px">
         <button class="btn alt sm" id="btn_recalc_realtimes">🎲 Пересчитать реальные даты и часы (по МСК)</button>
       </div>
@@ -14590,6 +14626,15 @@ async function pgAdmin(app) {
       <input type="date" id="round_real_date" value="${e((list.find(f => f.status !== 'done') || list[0])?.realDate || list[0]?.date || '')}" style="width:155px" title="Новая дата реального времени (МСК) для всех матчей тура">
       <button class="btn alt sm" id="btn_move_round_date" title="Перенести весь тур на выбранную дату, оставив время каждого матча прежним">📅 Перенести весь тур</button>
       <span class="small muted">время каждого матча сохранится</span>
+    </div>
+    <div class="row" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);gap:6px;flex-wrap:wrap;align-items:center">
+      <span class="small"><b>Время всего тура (МСК):</b></span>
+      <button class="btn alt sm" data-adm-rslot="morning" title="Расставить матчи тура на утро (09:00–11:45 МСК)">🌅 Утро</button>
+      <button class="btn alt sm" data-adm-rslot="afternoon" title="Расставить матчи тура на обед (12:30–15:30 МСК)">☀️ Обед</button>
+      <button class="btn alt sm" data-adm-rslot="evening" title="Расставить матчи тура на вечер (17:30–21:00 МСК)">🌆 Вечер</button>
+      <button class="btn alt sm" data-adm-rslot="night" title="Расставить матчи тура на ночь (22:00–23:45 МСК)">🌙 Ночь</button>
+      <input type="time" id="adm_round_real_time" value="${e((list.find(f => f.status !== 'done') || list[0])?.realTime || list[0]?.time || '19:00')}" style="width:110px" title="Точное время (МСК) сразу для всех несыгранных матчей тура">
+      <button class="btn alt sm" id="btn_move_round_time" title="Поставить указанное время сразу всем несыгранным матчам тура">🕒 Всем</button>
     </div>` : ''}
     <p class="muted small">Все матчи тура играются с подробными событиями, статистикой и мгновенным дублированием каждого события в Telegram-канал. Автозапуск по времени включается в «Настройках».</p></div>
     <div class="panel">${list.length ? list.map(f => `<div class="row sp" style="padding:6px 0;border-bottom:1px solid var(--line)"><div style="flex:1;min-width:260px">${fxRow(f)}</div><div class="row"><button class="btn alt sm" data-ed="${f.id}" title="Изменить дату и время этого матча">📅 Дата/время</button><button class="btn alt sm" data-edref="${f.id}" title="Изменить бригаду арбитров этого матча">⚖️ Судьи</button><button class="btn alt sm" data-norestr="${f.id}" title="${f.noRestrictions ? 'Вернуть стандартные ограничения на этот матч' : 'Снять все ограничения на этот матч (выезд, состав, лимит, дедлайн и др.)'}" style="${f.noRestrictions ? 'background:#ecfeff;color:#0e7490;border-color:#0891b2;font-weight:700' : ''}">${f.noRestrictions ? '🔓 Без огранич.' : '🔓 Снять огранич.'}</button><button class="btn alt sm" data-tech="${f.id}" title="Присудить техническое поражение команде (0:3 / 3:0)" style="color:#b91c1c;border-color:rgba(185,28,28,0.35)">🚫 ТП</button>${f.status === 'scheduled' ? `<button class="btn sm" data-run="${f.id}">Запуск</button><button class="btn alt sm" data-lu="${f.id}">Составы</button>` : ''}${['done', 'live', 'queued', 'generating'].includes(f.status) ? `<button class="btn alt sm" data-rs="${f.id}">Сбросить</button>` : ''}</div></div>`).join('') : '<div class="empty">Нет матчей. Создайте расписание сезона.</div>'}</div>`;
@@ -14863,7 +14908,7 @@ async function pgAdmin(app) {
     if (btnRecalcRt) {
       btnRecalcRt.onclick = async () => {
         const rsd = $('#real_sd')?.value || '';
-        const r = await act(() => api('/admin/schedule/real-times', { realStartDate: rsd }), 'Реальное время туров пересчитано (1 тур в день)');
+        const r = await act(() => api('/admin/schedule/real-times', { realStartDate: rsd }), 'Реальное время пересчитано (Суперкубок 1-м, РПЛ и Кубок в разные дни)');
         if (r) { S.st = await api('/state'); re(); }
       };
     }
@@ -14881,6 +14926,32 @@ async function pgAdmin(app) {
         const r = await act(
           () => api('/admin/round/real-date', { comp: AF.comp, label: AF.round, ids: list.map(f => f.id), realDate: rDate }),
           res => `Тур перенесён на ${fmtD(rDate)} (матчей: ${res.updated}, время сохранено)`
+        );
+        if (r) {
+          S.st = await api('/state');
+          re();
+        }
+      };
+    }
+    ab.querySelectorAll('[data-adm-rslot]').forEach(b => b.onclick = async () => {
+      const slot = b.dataset.admRslot;
+      const r = await act(
+        () => api('/admin/round/real-time', { comp: AF.comp, label: AF.round, ids: list.map(f => f.id), slot }),
+        res => `Время тура: ${res.slotLabel} (матчей обновлено: ${res.updated})`
+      );
+      if (r) {
+        S.st = await api('/state');
+        re();
+      }
+    });
+    const btnMoveRoundTime = $('#btn_move_round_time');
+    if (btnMoveRoundTime) {
+      btnMoveRoundTime.onclick = async () => {
+        const rt = ($('#adm_round_real_time')?.value || '').trim();
+        if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(rt)) return toast('Укажите время в формате ЧЧ:ММ', true);
+        const r = await act(
+          () => api('/admin/round/real-time', { comp: AF.comp, label: AF.round, ids: list.map(f => f.id), realTime: rt }),
+          res => `Время ${res.slotLabel} МСК поставлено всему туру (матчей: ${res.updated})`
         );
         if (r) {
           S.st = await api('/state');

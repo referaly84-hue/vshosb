@@ -22838,7 +22838,7 @@ function mainTourBlockKeyForFx(f) {
 function enforceRplCupRealDateSeparation(seasonFixtures) {
   let changed = false;
   const lockedStatuses = /* @__PURE__ */ new Set(["done", "live", "generating", "queued"]);
-  const mainTourComps = /* @__PURE__ */ new Set(["rpl", "fnl", "cup", "supercup"]);
+  const mainTourComps = /* @__PURE__ */ new Set(["rpl", "cup", "supercup"]);
   const mainFx = seasonFixtures.filter((f) => mainTourComps.has(f.comp));
   const findConflict = () => {
     const byDate = /* @__PURE__ */ new Map();
@@ -22870,8 +22870,8 @@ function enforceRplCupRealDateSeparation(seasonFixtures) {
   while ((conflict = findConflict()) && guard++ < 400) {
     const occupied = new Set(mainFx.map((f) => f.realDate).filter(Boolean));
     const hasLockedOnDay = conflict.entries.some((e) => e.locked);
-    // Keep one block on conflict.date (prefer locked, otherwise RPL, then Cup, then Supercup, then FNL)
-    const priority = (k) => (k === "supercup" ? 0 : k.startsWith("rpl_") ? 1 : k.startsWith("cup_") ? 2 : 3);
+    // Keep one block on conflict.date (prefer locked, otherwise Supercup, then RPL, then Cup)
+    const priority = (k) => (k === "supercup" ? 0 : k.startsWith("rpl_") ? 1 : 2);
     const ordered = [...conflict.entries].sort((a, b) => (a.locked === b.locked ? priority(a.key) - priority(b.key) : a.locked ? -1 : 1));
     const toMove = hasLockedOnDay ? conflict.unlockedEntries : ordered.slice(1);
     for (const blk of toMove) {
@@ -22905,8 +22905,9 @@ function ensureDualTimes(targetSeason, force = false) {
     }
   });
   if (enforceRplCupGameDateSeparation(seasonFixtures)) changed = true;
-  const mainTourComps = /* @__PURE__ */ new Set(["rpl", "fnl", "cup", "supercup"]);
-  const rplAndCupFx = seasonFixtures.filter((f) => mainTourComps.has(f.comp));
+  const rplCupComps = /* @__PURE__ */ new Set(["rpl", "cup", "supercup"]);
+  const hasSupercupInSeason = seasonFixtures.some((f) => f.comp === "supercup");
+  const rplAndCupFx = seasonFixtures.filter((f) => rplCupComps.has(f.comp));
   const tourBlocks = /* @__PURE__ */ new Map();
   rplAndCupFx.forEach((f) => {
     const tourKey = mainTourBlockKeyForFx(f);
@@ -22916,7 +22917,7 @@ function ensureDualTimes(targetSeason, force = false) {
         key: tourKey,
         comp: f.comp,
         isRpl: f.comp === "rpl",
-        isFnl: f.comp === "fnl",
+        isCup: f.comp === "cup",
         hasCupRpl: false,
         isLocked: false,
         minGameDate: f.gameDate || f.date,
@@ -22934,10 +22935,12 @@ function ensureDualTimes(targetSeason, force = false) {
       b.minGameDate = gd;
     }
   });
-  const compTieOrder = (k) => (k === "supercup" ? 0 : k.startsWith("rpl_") ? 1 : k.startsWith("cup_") ? 2 : k.startsWith("fnl_") ? 3 : 4);
-  const sortedBlocks = Array.from(tourBlocks.values()).sort(
-    (a, b) => a.minGameDate.localeCompare(b.minGameDate) || compTieOrder(a.key) - compTieOrder(b.key) || a.key.localeCompare(b.key)
-  );
+  const compTieOrder = (k) => (k === "supercup" ? 0 : k.startsWith("rpl_") ? 1 : k.startsWith("cup_") ? 2 : 3);
+  const sortedBlocks = Array.from(tourBlocks.values()).sort((a, b) => {
+    if (a.comp === "supercup" && b.comp !== "supercup") return -1;
+    if (b.comp === "supercup" && a.comp !== "supercup") return 1;
+    return a.minGameDate.localeCompare(b.minGameDate) || compTieOrder(a.key) - compTieOrder(b.key) || a.key.localeCompare(b.key);
+  });
   const buildTimesForBlock = (block, blockIndex) => {
     const N = block.fixtures.length;
     block.fixtures.sort((a, b) => a.id.localeCompare(b.id));
@@ -22977,8 +22980,8 @@ function ensureDualTimes(targetSeason, force = false) {
   const validTimeRe = /^\d{1,2}:\d{2}/;
   const hasMissingReal = rplAndCupFx.some((f) => !validDateRe.test(String(f.realDate || "")) || !validTimeRe.test(String(f.realTime || "")));
   const rplRealSet = new Set(seasonFixtures.filter((f) => f.comp === "rpl" && validDateRe.test(String(f.realDate || ""))).map((f) => f.realDate));
-  const cupRplRealSet = new Set(seasonFixtures.filter((f) => isCupRplPath(f) && validDateRe.test(String(f.realDate || ""))).map((f) => f.realDate));
-  const hasRplCupRealConflict = Array.from(cupRplRealSet).some((d) => rplRealSet.has(d));
+  const cupAllRealSet = new Set(seasonFixtures.filter((f) => f.comp === "cup" && validDateRe.test(String(f.realDate || ""))).map((f) => f.realDate));
+  const hasRplCupRealConflict = Array.from(cupAllRealSet).some((d) => rplRealSet.has(d));
   const realDateOwners = /* @__PURE__ */ new Map();
   for (const b of sortedBlocks) {
     for (const f of b.fixtures) {
@@ -22991,7 +22994,7 @@ function ensureDualTimes(targetSeason, force = false) {
   const hasMainTourRealConflict = sortedBlocks.some(
     (b) => !b.isLocked && b.fixtures.some((f) => validDateRe.test(String(f.realDate || "")) && (realDateOwners.get(f.realDate)?.size || 0) > 1)
   );
-  const needsInterleavedSingleTourMigration = !force && season === S() && !db.settings.singleTourPerDayInterleavedV1;
+  const needsParallelFnlMigration = !force && season === S() && !db.settings.rplFnlParallelV1;
   if (force) {
     sortedBlocks.forEach((block, blockIndex) => {
       const realDayDate = addDays(baseRealStart, blockIndex);
@@ -23004,11 +23007,7 @@ function ensureDualTimes(targetSeason, force = false) {
         f.realTime = rt;
       });
     });
-    if (season === S() && !db.settings.singleTourPerDayInterleavedV1) {
-      db.settings.singleTourPerDayInterleavedV1 = true;
-      changed = true;
-    }
-  } else if (hasMissingReal || hasRplCupRealConflict || hasMainTourRealConflict || needsInterleavedSingleTourMigration) {
+  } else if (hasMissingReal || hasRplCupRealConflict || hasMainTourRealConflict || needsParallelFnlMigration) {
     const lockedStatuses = /* @__PURE__ */ new Set(["done", "live", "generating", "queued"]);
     let maxLockedDate = "";
     const reservedDates = /* @__PURE__ */ new Set();
@@ -23042,7 +23041,18 @@ function ensureDualTimes(targetSeason, force = false) {
       }
       const allValid = b.fixtures.every((f) => validDateRe.test(String(f.realDate || "")));
       const existingMinDate = allValid ? b.fixtures.map((f) => f.realDate).sort()[0] : "";
-      if (!b.isRpl && !b.isFnl && !b.hasCupRpl && allValid && maxLockedDate && existingMinDate <= maxLockedDate) {
+      if (b.comp === "supercup" && allValid && (!maxLockedDate || existingMinDate <= maxLockedDate)) {
+        reservedDates.add(existingMinDate);
+        b.fixtures.forEach((f, fi) => {
+          if (!validTimeRe.test(String(f.realTime || ""))) {
+            f.realTime = randomTimes[fi] || "19:00";
+            changed = true;
+          }
+        });
+        return;
+      }
+      if (!b.isRpl && !b.isCup && allValid && maxLockedDate && existingMinDate <= maxLockedDate) {
+        reservedDates.add(existingMinDate);
         b.fixtures.forEach((f, fi) => {
           if (!validTimeRe.test(String(f.realTime || ""))) {
             f.realTime = randomTimes[fi] || "14:00";
@@ -23065,16 +23075,13 @@ function ensureDualTimes(targetSeason, force = false) {
       const assignedDate = cursor;
       reservedDates.add(assignedDate);
       cursor = addDays(cursor, 1);
-      const uniqueTimes = new Set(block.fixtures.map((x) => x.realTime).filter(Boolean));
-      const hasDupTimes = block.fixtures.length >= 3 && uniqueTimes.size < block.fixtures.length;
       block.fixtures.forEach((f, fi) => {
         if (lockedStatuses.has(f.status)) return;
-        const dateChanged = f.realDate !== assignedDate;
-        if (dateChanged) {
+        if (f.realDate !== assignedDate) {
           f.realDate = assignedDate;
           changed = true;
         }
-        if (!validTimeRe.test(String(f.realTime || "")) || (block.isFnl && dateChanged && hasDupTimes)) {
+        if (!validTimeRe.test(String(f.realTime || ""))) {
           const nextRt = randomTimes[fi] || "14:00";
           if (f.realTime !== nextRt) {
             f.realTime = nextRt;
@@ -23083,25 +23090,150 @@ function ensureDualTimes(targetSeason, force = false) {
         }
       });
     });
-    if (season === S() && !db.settings.singleTourPerDayInterleavedV1) {
-      db.settings.singleTourPerDayInterleavedV1 = true;
-      changed = true;
-    }
   }
   if (enforceRplCupRealDateSeparation(seasonFixtures)) changed = true;
-  seasonFixtures.filter((f) => !mainTourComps.has(f.comp) && f.comp !== "national" && f.comp !== "national_u21").forEach((f) => {
+
+  // FNL track: runs in parallel with RPL/Cup (1 FNL round per day), strictly AFTER Supercup
+  const supercupDates = new Set(
+    seasonFixtures.filter((f) => f.comp === "supercup" && validDateRe.test(String(f.realDate || ""))).map((f) => f.realDate)
+  );
+  const maxSupercupDate = Array.from(supercupDates).sort().pop() || "";
+  const fnlFx = seasonFixtures.filter((f) => f.comp === "fnl");
+  if (fnlFx.length) {
+    const fnlBlocksMap = /* @__PURE__ */ new Map();
+    fnlFx.forEach((f) => {
+      const key = mainTourBlockKeyForFx(f);
+      if (!fnlBlocksMap.has(key)) {
+        fnlBlocksMap.set(key, {
+          key,
+          comp: "fnl",
+          round: Number(f.round) || 1,
+          isLocked: false,
+          minGameDate: f.gameDate || f.date,
+          fixtures: []
+        });
+      }
+      const b = fnlBlocksMap.get(key);
+      b.fixtures.push(f);
+      if (f.status === "done" || f.status === "live" || f.status === "generating" || f.status === "queued") {
+        b.isLocked = true;
+      }
+      const gd = f.gameDate || f.date;
+      if (gd && gd < b.minGameDate) b.minGameDate = gd;
+    });
+    const sortedFnlBlocks = Array.from(fnlBlocksMap.values()).sort(
+      (a, b) => a.minGameDate.localeCompare(b.minGameDate) || a.round - b.round || a.key.localeCompare(b.key)
+    );
+    const fnlDateOwners = /* @__PURE__ */ new Map();
+    for (const b of sortedFnlBlocks) {
+      for (const f of b.fixtures) {
+        if (validDateRe.test(String(f.realDate || ""))) {
+          if (!fnlDateOwners.has(f.realDate)) fnlDateOwners.set(f.realDate, /* @__PURE__ */ new Set());
+          fnlDateOwners.get(f.realDate).add(b.key);
+        }
+      }
+    }
+    const fnlHasMissing = fnlFx.some((f) => !validDateRe.test(String(f.realDate || "")) || !validTimeRe.test(String(f.realTime || "")));
+    const fnlHasConflict = sortedFnlBlocks.some(
+      (b) => !b.isLocked && b.fixtures.some((f) => {
+        const rd = String(f.realDate || "");
+        if (!validDateRe.test(rd)) return true;
+        if ((fnlDateOwners.get(rd)?.size || 0) > 1) return true;
+        if (maxSupercupDate && rd <= maxSupercupDate) return true;
+        return false;
+      })
+    );
+    const fnlStartDay = hasSupercupInSeason
+      ? (maxSupercupDate ? addDays(maxSupercupDate, 1) : addDays(baseRealStart, 1))
+      : baseRealStart;
+    if (force) {
+      sortedFnlBlocks.forEach((block, bi) => {
+        const rd = addDays(fnlStartDay, bi);
+        const randomTimes = buildTimesForBlock(block, bi);
+        block.fixtures.forEach((f, fi) => {
+          if (f.realDate !== rd) { f.realDate = rd; changed = true; }
+          const rt = randomTimes[fi] || "14:00";
+          if (f.realTime !== rt) { f.realTime = rt; changed = true; }
+        });
+      });
+    } else if (fnlHasMissing || fnlHasConflict || needsParallelFnlMigration) {
+      const lockedStatuses = /* @__PURE__ */ new Set(["done", "live", "generating", "queued"]);
+      const fnlReserved = new Set(supercupDates);
+      let maxFnlLocked = maxSupercupDate || "";
+      sortedFnlBlocks.forEach((b) => {
+        if (!b.isLocked) return;
+        b.fixtures.forEach((f) => {
+          if (validDateRe.test(String(f.realDate || ""))) {
+            fnlReserved.add(f.realDate);
+            if (f.realDate > maxFnlLocked) maxFnlLocked = f.realDate;
+          }
+        });
+      });
+      let fnlCursor = fnlStartDay;
+      if (maxFnlLocked) {
+        const afterLocked = addDays(maxFnlLocked, 1);
+        if (afterLocked > fnlCursor) fnlCursor = afterLocked;
+      }
+      sortedFnlBlocks.forEach((block, bi) => {
+        const randomTimes = buildTimesForBlock(block, bi);
+        if (block.isLocked) {
+          const fallbackRd = block.fixtures.find((f) => validDateRe.test(String(f.realDate || "")))?.realDate || fnlStartDay;
+          block.fixtures.forEach((f, fi) => {
+            if (!validDateRe.test(String(f.realDate || ""))) { f.realDate = fallbackRd; changed = true; }
+            if (!validTimeRe.test(String(f.realTime || ""))) { f.realTime = randomTimes[fi] || "14:00"; changed = true; }
+          });
+          return;
+        }
+        while (fnlReserved.has(fnlCursor)) fnlCursor = addDays(fnlCursor, 1);
+        const assignedDate = fnlCursor;
+        fnlReserved.add(assignedDate);
+        fnlCursor = addDays(fnlCursor, 1);
+        const uniqueTimes = new Set(block.fixtures.map((x) => x.realTime).filter(Boolean));
+        const hasDupTimes = block.fixtures.length >= 3 && uniqueTimes.size < block.fixtures.length;
+        block.fixtures.forEach((f, fi) => {
+          if (lockedStatuses.has(f.status)) return;
+          const dateChanged = f.realDate !== assignedDate;
+          if (dateChanged) {
+            f.realDate = assignedDate;
+            changed = true;
+          }
+          if (!validTimeRe.test(String(f.realTime || "")) || (dateChanged && hasDupTimes)) {
+            const nextRt = randomTimes[fi] || "14:00";
+            if (f.realTime !== nextRt) {
+              f.realTime = nextRt;
+              changed = true;
+            }
+          }
+        });
+      });
+    }
+  }
+
+  // Other leagues (2LA, 2LB, Media) also start strictly after Supercup when Supercup exists
+  const lowerStartBase = hasSupercupInSeason
+    ? (maxSupercupDate ? addDays(maxSupercupDate, 1) : addDays(baseRealStart, 1))
+    : baseRealStart;
+  const lowerFx = seasonFixtures.filter((f) => !rplCupComps.has(f.comp) && f.comp !== "fnl" && f.comp !== "national" && f.comp !== "national_u21");
+  const lowerNeedsShiftAfterSupercup = needsParallelFnlMigration && maxSupercupDate && lowerFx.some(
+    (f) => f.comp !== FRIENDLY_COMP && f.status === "scheduled" && validDateRe.test(String(f.realDate || "")) && f.realDate <= maxSupercupDate
+  );
+  lowerFx.forEach((f) => {
     const rnd = Number(f.round) || 1;
-    if (!f.realDate || force && f.comp !== FRIENDLY_COMP) {
-      const rd = addDays(baseRealStart, rnd - 1);
+    if (!f.realDate || (force && f.comp !== FRIENDLY_COMP) || (lowerNeedsShiftAfterSupercup && f.comp !== FRIENDLY_COMP && f.status === "scheduled")) {
+      const rd = addDays(lowerStartBase, rnd - 1);
       if (f.realDate !== rd) changed = true;
       f.realDate = rd;
     }
-    if (!f.realTime || force && f.comp !== FRIENDLY_COMP) {
+    if (!f.realTime || (force && f.comp !== FRIENDLY_COMP)) {
       const rt = f.time || "14:00";
       if (f.realTime !== rt) changed = true;
       f.realTime = rt;
     }
   });
+  if (season === S() && !db.settings.rplFnlParallelV1) {
+    db.settings.rplFnlParallelV1 = true;
+    changed = true;
+  }
   return changed;
 }
 function getSeasonPlayoffs(targetSeason) {
@@ -31953,14 +32085,18 @@ app.post("/api/admin/round/real-date", admin, (req, res) => {
   }
   const targetIdSet = new Set(editable.map((f) => f.id));
   const hasRpl = editable.some((f) => f.comp === "rpl");
-  const hasCupRpl = editable.some((f) => isCupRplPath(f));
-  if (hasRpl || hasCupRpl) {
+  const hasCup = editable.some((f) => f.comp === "cup");
+  const hasSupercup = editable.some((f) => f.comp === "supercup");
+  if (hasRpl || hasCup || hasSupercup) {
     const sameSeasonOther = seasonFx().filter((x) => !targetIdSet.has(x.id));
-    if (hasRpl && sameSeasonOther.some((x) => isCupRplPath(x) && (x.realDate || x.date) === rDate)) {
-      return fail(res, "\u0412 \u044D\u0442\u043E\u0442 \u0434\u0435\u043D\u044C (\u041C\u0421\u041A) \u0443\u0436\u0435 \u0438\u0434\u0451\u0442 \u041A\u0443\u0431\u043E\u043A \u0420\u043E\u0441\u0441\u0438\u0438 (\u041F\u0443\u0442\u044C \u0420\u041F\u041B). \u0412 \u043E\u0434\u0438\u043D \u0434\u0435\u043D\u044C \u043C\u043E\u0436\u0435\u0442 \u0431\u044B\u0442\u044C \u043B\u0438\u0431\u043E \u0420\u041F\u041B, \u043B\u0438\u0431\u043E \u041F\u0443\u0442\u044C \u0420\u041F\u041B.");
+    if (hasRpl && sameSeasonOther.some((x) => x.comp === "cup" && (x.realDate || x.date) === rDate)) {
+      return fail(res, "\u0412 \u044D\u0442\u043E\u0442 \u0434\u0435\u043D\u044C (\u041C\u0421\u041A) \u0443\u0436\u0435 \u0438\u0434\u0451\u0442 \u041A\u0443\u0431\u043E\u043A \u0420\u043E\u0441\u0441\u0438\u0438. \u0420\u041F\u041B \u0438 \u041A\u0443\u0431\u043E\u043A \u0434\u043E\u043B\u0436\u043D\u044B \u0438\u0434\u0442\u0438 \u0432 \u0440\u0430\u0437\u043D\u044B\u0435 \u0434\u043D\u0438.");
     }
-    if (hasCupRpl && sameSeasonOther.some((x) => x.comp === "rpl" && (x.realDate || x.date) === rDate)) {
-      return fail(res, "\u0412 \u044D\u0442\u043E\u0442 \u0434\u0435\u043D\u044C (\u041C\u0421\u041A) \u0443\u0436\u0435 \u0437\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u044B \u043C\u0430\u0442\u0447\u0438 \u0420\u041F\u041B. \u0412 \u043E\u0434\u0438\u043D \u0434\u0435\u043D\u044C \u043C\u043E\u0436\u0435\u0442 \u0431\u044B\u0442\u044C \u043B\u0438\u0431\u043E \u0420\u041F\u041B, \u043B\u0438\u0431\u043E \u041F\u0443\u0442\u044C \u0420\u041F\u041B.");
+    if (hasCup && sameSeasonOther.some((x) => x.comp === "rpl" && (x.realDate || x.date) === rDate)) {
+      return fail(res, "\u0412 \u044D\u0442\u043E\u0442 \u0434\u0435\u043D\u044C (\u041C\u0421\u041A) \u0443\u0436\u0435 \u0437\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u044B \u043C\u0430\u0442\u0447\u0438 \u0420\u041F\u041B. \u0420\u041F\u041B \u0438 \u041A\u0443\u0431\u043E\u043A \u0434\u043E\u043B\u0436\u043D\u044B \u0438\u0434\u0442\u0438 \u0432 \u0440\u0430\u0437\u043D\u044B\u0435 \u0434\u043D\u0438.");
+    }
+    if ((hasRpl || hasCup) && sameSeasonOther.some((x) => x.comp === "supercup" && (x.realDate || x.date) === rDate)) {
+      return fail(res, "\u0412 \u044D\u0442\u043E\u0442 \u0434\u0435\u043D\u044C (\u041C\u0421\u041A) \u043F\u0440\u043E\u0445\u043E\u0434\u0438\u0442 \u0421\u0443\u043F\u0435\u0440\u043A\u0443\u0431\u043E\u043A \u2014 \u043F\u0435\u0440\u0432\u044B\u0439 \u043C\u0430\u0442\u0447 \u0441\u0435\u0437\u043E\u043D\u0430.");
     }
   }
   let changed = 0;
@@ -32001,6 +32137,106 @@ app.post("/api/admin/round/real-date", admin, (req, res) => {
   saveNow();
   setTimeout(runAutoStartTick, 50);
   res.json({ ok: 1, realDate: rDate, updated: editable.length, changed, fixtures: editable.map(pubFx) });
+});
+app.post("/api/admin/round/real-time", admin, (req, res) => {
+  const slotRaw = String(req.body?.slot || "").trim().toLowerCase();
+  const exactTimeRaw = String(req.body?.realTime || "").trim();
+  const slotPresets: Record<string, { label: string; startMin: number; endMin: number; single: string }> = {
+    morning: { label: "\u0423\u0442\u0440\u043E (09:00\u201311:45)", startMin: 9 * 60, endMin: 11 * 60 + 45, single: "10:00" },
+    afternoon: { label: "\u041E\u0431\u0435\u0434 (12:30\u201315:30)", startMin: 12 * 60 + 30, endMin: 15 * 60 + 30, single: "14:00" },
+    lunch: { label: "\u041E\u0431\u0435\u0434 (12:30\u201315:30)", startMin: 12 * 60 + 30, endMin: 15 * 60 + 30, single: "14:00" },
+    day: { label: "\u041E\u0431\u0435\u0434 (12:30\u201315:30)", startMin: 12 * 60 + 30, endMin: 15 * 60 + 30, single: "14:00" },
+    evening: { label: "\u0412\u0435\u0447\u0435\u0440 (17:30\u201321:00)", startMin: 17 * 60 + 30, endMin: 21 * 60, single: "19:30" },
+    night: { label: "\u041D\u043E\u0447\u044C (22:00\u201323:45)", startMin: 22 * 60, endMin: 23 * 60 + 45, single: "22:45" },
+  };
+  const preset = slotPresets[slotRaw] || null;
+  const exactValid = /^([01]?\d|2[0-3]):[0-5]\d$/.test(exactTimeRaw);
+  const normalizedExact = exactValid
+    ? `${exactTimeRaw.split(":")[0].padStart(2, "0")}:${exactTimeRaw.split(":")[1]}`
+    : "";
+  if (!preset && !exactValid) {
+    return fail(res, "\u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u043F\u0435\u0440\u0438\u043E\u0434 (\u0443\u0442\u0440\u043E/\u043E\u0431\u0435\u0434/\u0432\u0435\u0447\u0435\u0440/\u043D\u043E\u0447\u044C) \u0438\u043B\u0438 \u0432\u0440\u0435\u043C\u044F \u0427\u0427:\u041C\u041C");
+  }
+  const comp = String(req.body?.comp || "").trim();
+  const label = String(req.body?.label || "").trim();
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : null;
+  const roundNum = req.body?.round !== void 0 && req.body?.round !== null && req.body?.round !== "" ? Number(req.body.round) : null;
+  const includeDone = !!req.body?.includeDone;
+  let targets = [];
+  if (ids && ids.length) {
+    const idSet = new Set(ids);
+    targets = seasonFx().filter((f) => idSet.has(f.id));
+  } else if (comp && label) {
+    targets = seasonFx().filter((f) => f.comp === comp && (roundLabel(f) === label || f.label === label));
+  } else if (comp && roundNum !== null && Number.isFinite(roundNum)) {
+    targets = seasonFx().filter((f) => f.comp === comp && Number(f.round) === roundNum);
+  } else {
+    return fail(res, "\u041D\u0435 \u0443\u043A\u0430\u0437\u0430\u043D \u0442\u0443\u0440 \u0434\u043B\u044F \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F \u0432\u0440\u0435\u043C\u0435\u043D\u0438");
+  }
+  if (!targets.length) return fail(res, "\u041C\u0430\u0442\u0447\u0438 \u044D\u0442\u043E\u0433\u043E \u0442\u0443\u0440\u0430 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u044B");
+  const editable = includeDone ? targets : targets.filter((f) => f.status !== "done" && f.status !== "live");
+  if (!editable.length) {
+    return fail(res, "\u0412 \u044D\u0442\u043E\u043C \u0442\u0443\u0440\u0435 \u043D\u0435\u0442 \u0437\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0445 \u043C\u0430\u0442\u0447\u0435\u0439 (\u0432\u0441\u0435 \u0443\u0436\u0435 \u0438\u0434\u0443\u0442 \u0438\u043B\u0438 \u0441\u044B\u0433\u0440\u0430\u043D\u044B)");
+  }
+  const ordered = [...editable].sort((a, b) => String(a.realTime || a.time || "").localeCompare(String(b.realTime || b.time || "")) || String(a.id).localeCompare(String(b.id)));
+  const N = ordered.length;
+  const slots: string[] = [];
+  if (preset) {
+    if (N === 1) {
+      slots.push(preset.single);
+    } else {
+      const span = preset.endMin - preset.startMin;
+      for (let i = 0; i < N; i++) {
+        const rawMin = preset.startMin + (span * i) / (N - 1);
+        const snapped = Math.max(preset.startMin, Math.min(preset.endMin, Math.round(rawMin / 5) * 5));
+        const hh = String(Math.floor(snapped / 60)).padStart(2, "0");
+        const mm = String(snapped % 60).padStart(2, "0");
+        slots.push(`${hh}:${mm}`);
+      }
+    }
+  } else {
+    for (let i = 0; i < N; i++) slots.push(normalizedExact);
+  }
+  let changed = 0;
+  ordered.forEach((f, idx) => {
+    const nextRt = slots[idx] || normalizedExact || "14:00";
+    if (!f.realDate && f.date) f.realDate = f.date;
+    if (f.realTime !== nextRt) {
+      f.realTime = nextRt;
+      changed++;
+    }
+    f.noAuto = false;
+    f.err = "";
+    f.autoRetries = 0;
+    f.autoRetryAt = 0;
+    if (f.status === "generating" && f.hold) {
+      clearTimeout(timers[f.id]);
+      delete timers[f.id];
+      const newStart = realAt(f).getTime();
+      const waitMs = newStart - Date.now();
+      const leadMs = (db.settings.aiLeadSec !== void 0 ? +db.settings.aiLeadSec : 240) * 1e3;
+      if (waitMs <= 1e3) {
+        beginLive(f.id);
+      } else if (waitMs <= leadMs + 6e4 && waitMs <= 2147483647) {
+        f.hold = newStart;
+        timers[f.id] = setTimeout(() => beginLive(f.id), waitMs);
+      } else {
+        f.hold = null;
+        f.status = "scheduled";
+      }
+    }
+  });
+  invalidateAgg();
+  saveNow();
+  setTimeout(runAutoStartTick, 50);
+  res.json({
+    ok: 1,
+    slot: preset ? slotRaw : "custom",
+    slotLabel: preset ? preset.label : normalizedExact,
+    updated: ordered.length,
+    changed,
+    fixtures: ordered.map(pubFx),
+  });
 });
 app.get("/api/admin/lineups/:fid", admin, (req, res) => {
   const f = fx(req.params.fid);
