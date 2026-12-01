@@ -4560,6 +4560,7 @@ async function pgFixtures(app, comp = 'rpl', round) {
         <button class="btn alt sm" data-fx-rslot="afternoon" title="Расставить матчи тура на обед (12:30–15:30 МСК)">☀️ Обед</button>
         <button class="btn alt sm" data-fx-rslot="evening" title="Расставить матчи тура на вечер (17:30–21:00 МСК)">🌆 Вечер</button>
         <button class="btn alt sm" data-fx-rslot="night" title="Расставить матчи тура на ночь (22:00–23:45 МСК)">🌙 Ночь</button>
+        <button class="btn alt sm" data-fx-rslot="late_night" title="Расставить матчи тура на 00:20–05:30 МСК">🌌 00:20–05:30</button>
         <input type="time" id="fx_round_real_time" value="${e(curRt)}" style="width:110px" title="Точное время (МСК) сразу для всех несыгранных матчей тура">
         <button class="btn alt sm" id="fx_btn_move_round_time" title="Поставить указанное время сразу всем несыгранным матчам тура">🕒 Всем</button>
       </div>
@@ -14633,6 +14634,7 @@ async function pgAdmin(app) {
       <button class="btn alt sm" data-adm-rslot="afternoon" title="Расставить матчи тура на обед (12:30–15:30 МСК)">☀️ Обед</button>
       <button class="btn alt sm" data-adm-rslot="evening" title="Расставить матчи тура на вечер (17:30–21:00 МСК)">🌆 Вечер</button>
       <button class="btn alt sm" data-adm-rslot="night" title="Расставить матчи тура на ночь (22:00–23:45 МСК)">🌙 Ночь</button>
+      <button class="btn alt sm" data-adm-rslot="late_night" title="Расставить матчи тура на 00:20–05:30 МСК">🌌 00:20–05:30</button>
       <input type="time" id="adm_round_real_time" value="${e((list.find(f => f.status !== 'done') || list[0])?.realTime || list[0]?.time || '19:00')}" style="width:110px" title="Точное время (МСК) сразу для всех несыгранных матчей тура">
       <button class="btn alt sm" id="btn_move_round_time" title="Поставить указанное время сразу всем несыгранным матчам тура">🕒 Всем</button>
     </div>` : ''}

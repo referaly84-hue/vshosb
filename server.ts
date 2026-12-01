@@ -32148,6 +32148,7 @@ app.post("/api/admin/round/real-time", admin, (req, res) => {
     day: { label: "\u041E\u0431\u0435\u0434 (12:30\u201315:30)", startMin: 12 * 60 + 30, endMin: 15 * 60 + 30, single: "14:00" },
     evening: { label: "\u0412\u0435\u0447\u0435\u0440 (17:30\u201321:00)", startMin: 17 * 60 + 30, endMin: 21 * 60, single: "19:30" },
     night: { label: "\u041D\u043E\u0447\u044C (22:00\u201323:45)", startMin: 22 * 60, endMin: 23 * 60 + 45, single: "22:45" },
+    late_night: { label: "\u041D\u043E\u0447\u044C (00:20\u201305:30)", startMin: 20, endMin: 5 * 60 + 30, single: "02:00" },
   };
   const preset = slotPresets[slotRaw] || null;
   const exactValid = /^([01]?\d|2[0-3]):[0-5]\d$/.test(exactTimeRaw);
