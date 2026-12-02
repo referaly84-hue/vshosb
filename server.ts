@@ -8736,6 +8736,8 @@ function seed() {
       tgChat: "",
       siteUrl: "",
       systemPrompt: "",
+      aiPromptNote: "",
+      aiPromptNoteScope: "all",
       keys: {},
       models: {},
       adminCode: mkCode(),
@@ -13727,7 +13729,29 @@ async function llm(sys, user, { json = true, task = "", temp = 0.9, max = 16e3, 
   const oProvs = all.filter((p) => p.n === "openrouter");
 
   let canonicalSys = sys && String(sys).trim() ? String(sys) : "";
-  const canonicalUser = String(user || "");
+  let canonicalUser = String(user || "");
+  const globalAiNote = String(db.settings?.aiPromptNote || "").trim();
+  if (globalAiNote) {
+    const noteScope = String(db.settings?.aiPromptNoteScope || "all").trim();
+    const taskNorm = String(task || "").trim();
+    const MATCH_ONLY_TASKS = new Set(["match", "match-light", "match-ratings", "match-interviews"]);
+    const MATCH_TV_TASKS = new Set([
+      ...MATCH_ONLY_TASKS,
+      "matchtv_show",
+      "ai_club_tactics",
+      "draw_ball_commentary",
+      "draw_preshow",
+      "draw_postdraw",
+      "away_logistics",
+    ]);
+    const shouldAttachGlobalNote =
+      noteScope === "all" ||
+      (noteScope === "matches_tv" && MATCH_TV_TASKS.has(taskNorm)) ||
+      (noteScope === "matches" && MATCH_ONLY_TASKS.has(taskNorm));
+    if (shouldAttachGlobalNote) {
+      canonicalUser += `\n\n[\u041F\u041E\u041C\u0415\u0422\u041A\u0410 / \u0414\u041E\u0411\u0410\u0412\u041B\u0415\u041D\u0418\u0415 \u041E\u0422 \u0410\u0414\u041C\u0418\u041D\u0418\u0421\u0422\u0420\u0410\u0422\u041E\u0420\u0410 (\u043D\u0435 \u0437\u0430\u043C\u0435\u043D\u044F\u0435\u0442 \u0441\u0438\u0441\u0442\u0435\u043C\u043D\u044B\u0439 \u043F\u0440\u043E\u043C\u043F\u0442 \u2014 \u0443\u0447\u0438\u0442\u044B\u0432\u0430\u0439 \u043F\u0440\u0438 \u0433\u0435\u043D\u0435\u0440\u0430\u0446\u0438\u0438, \u0435\u0441\u043B\u0438 \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u043C\u043E \u043A \u0437\u0430\u0434\u0430\u0447\u0435, \u0441\u0442\u0440\u043E\u0433\u043E \u0441\u043E\u0431\u043B\u044E\u0434\u0430\u044F \u0444\u043E\u0440\u043C\u0430\u0442 JSON/\u043E\u0442\u0432\u0435\u0442\u0430)]:\n${globalAiNote}`;
+    }
+  }
   if (json && !/json/i.test(`${canonicalSys}\n${canonicalUser}`)) {
     canonicalSys = canonicalSys ? `${canonicalSys}\nОтвечай строго в формате JSON без markdown и лишнего текста.` : "Отвечай строго в формате JSON без markdown и лишнего текста.";
   }
@@ -15703,7 +15727,8 @@ async function buildCtx(f) {
     matchFormat: resolveMatchFormat(f),
     varRule: resolveMatchVarRule(f),
     tieBreakerRule: resolveMatchTieBreakerRule(f),
-    friendlyConditions: f.friendlyConditions || f.note || ""
+    friendlyConditions: f.friendlyConditions || f.note || "",
+    adminMatchNote: String(f.aiNote || "").trim()
   };
   const H = team(f.home), A = team(f.away);
   const lpH = teamLeagueProfile(H), lpA = teamLeagueProfile(A);
@@ -16390,6 +16415,9 @@ ${broadcastBlock}
 
 Сгенерируй сводку всего матча (минуты 1–${mf.totalMinutes}, формат: ${mf.label}${tbRule.isCustom ? `, ${tbRule.shortLabel}` : ""}) строго в валидном JSON без markdown-обёртки: {"events":[...],"stats":{...},"energy_spent":{"Имя Фамилия":{"spent":число_0_60,"reason":"кратко за какую работу"}},"referee_eval":{"rating":число_5_0_9_5,"summary":"кратко оценка судейства"},"note":"..."}. Прематч и поминутная хроника не нужны. Голы указывай напрямую событиями "goal"/"own_goal" без предшествующего события "shot", а fulltime ставь на ${mf.totalMinutes}-й минуте.${ctx.friendlyConditions ? " Обязательно учти и буквально исполни все пользовательские условия матча!" : ""}
 ОЦЕНКА ЭНЕРГИИ В "energy_spent": оцени индивидуально каждого игравшего игрока (старт + вышедшие на замену) по ПРОДЕЛАННОЙ РАБОТЕ, НЕ по шаблону минут: вратарь (ВР) почти стоит в воротах и тратит 3–11% (до 15% при шквале сейвов); защитник в низком блоке без беготни — 11–18%; обычный матч полевого — 18–28%; интенсивный прессинг/рывки по бровке/меньшинство — 30–46%; вышедшие в конце — 3–14%.`;
+    if (String(ctx.adminMatchNote || "").trim()) {
+      u += `\n\n[\u041F\u041E\u041C\u0415\u0422\u041A\u0410 \u0410\u0414\u041C\u0418\u041D\u0418\u0421\u0422\u0420\u0410\u0422\u041E\u0420\u0410 \u041F\u041E \u042D\u0422\u041E\u041C\u0423 \u041C\u0410\u0422\u0427\u0423 (\u0443\u0447\u0442\u0438 \u0432 \u0445\u043E\u0434\u0435 \u0438\u0433\u0440\u044B \u0438 \u043A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u044F\u0445, \u0441\u0442\u0440\u043E\u0433\u043E \u0441\u043E\u0431\u043B\u044E\u0434\u0430\u044F \u0444\u043E\u0440\u043C\u0430\u0442 JSON)]:\n${String(ctx.adminMatchNote).trim()}`;
+    }
     return u;
   }
   const span = b - a + 1;
@@ -16476,6 +16504,9 @@ ${broadcastBlock}
 СПРАВОЧНИК ID ИГРОКОВ ДЛЯ "state_at_end.ratings" и "motmId":
 ${formatRatingRoster("home", H)}
 ${formatRatingRoster("away", A)}`;
+  }
+  if (String(ctx.adminMatchNote || "").trim()) {
+    u += `\n\n[\u041F\u041E\u041C\u0415\u0422\u041A\u0410 \u0410\u0414\u041C\u0418\u041D\u0418\u0421\u0422\u0420\u0410\u0422\u041E\u0420\u0410 \u041F\u041E \u042D\u0422\u041E\u041C\u0423 \u041C\u0410\u0422\u0427\u0423 (\u0443\u0447\u0442\u0438 \u0432 \u0445\u043E\u0434\u0435 \u0438\u0433\u0440\u044B, \u0438\u043D\u0442\u0435\u0440\u0432\u044C\u044E \u0438 \u043A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u044F\u0445, \u0441\u0442\u0440\u043E\u0433\u043E \u0441\u043E\u0431\u043B\u044E\u0434\u0430\u044F \u0444\u043E\u0440\u043C\u0430\u0442 JSON)]:\n${String(ctx.adminMatchNote).trim()}`;
   }
   return u;
 }
@@ -24839,8 +24870,12 @@ app.get("/api/match/:id", async (req, res) => {
         out.ctx.prompt = m.ctx.prompt1;
         out.ctx.fat = m.ctx.fat;
         out.ctx.race = m.ctx.race;
+        out.adminAiNote = String(f.aiNote || "");
       }
     }
+  }
+  if (isAdm && out.adminAiNote === void 0) {
+    out.adminAiNote = String(f.aiNote || "");
   }
   if (!out.ctx) {
     const H = team(f.home);
@@ -29880,6 +29915,8 @@ app.get("/api/admin/overview", admin, async (req, res) => {
       appBaseUrl: String(db.settings.siteUrl || process.env.APP_URL || "").trim().replace(/\/+$/, ""),
       adminCode: process.env.ADMIN_CODE || HARDCODED.adminCode || db.settings.adminCode,
       systemPrompt: db.settings.systemPrompt || SYS_DEFAULT,
+      aiPromptNote: String(db.settings.aiPromptNote || ""),
+      aiPromptNoteScope: ["all", "matches_tv", "matches"].includes(String(db.settings.aiPromptNoteScope || "")) ? String(db.settings.aiPromptNoteScope) : "all",
       adsgramBlocks: getAdsgramBlocks(db),
       adsgramBlockDefs: ADSGRAM_BLOCKS,
       requireAdsgramS2S: !!db.settings.requireAdsgramS2S,
@@ -30435,6 +30472,10 @@ app.post("/api/admin/settings", admin, async (req, res) => {
     if (fk) secUpdates.flyeroApiKey = fk;
   }
   if (typeof b.systemPrompt === "string") s.systemPrompt = b.systemPrompt.trim() === SYS_DEFAULT.trim() ? "" : b.systemPrompt;
+  if (typeof b.aiPromptNote === "string") s.aiPromptNote = b.aiPromptNote.trim().slice(0, 4e3);
+  if (typeof b.aiPromptNoteScope === "string" && ["all", "matches_tv", "matches"].includes(b.aiPromptNoteScope.trim())) {
+    s.aiPromptNoteScope = b.aiPromptNoteScope.trim();
+  }
   const KEYF = { gemini: ["geminiKeys", "geminiKey"], mistral: ["mistralKeys", "mistralKey"], openrouter: ["openrouterKeys", "openrouterKey"] };
   const MODF = { gemini: "geminiModel", mistral: "mistralModel", openrouter: "openrouterModel" };
   for (const k of ["gemini", "mistral", "openrouter"]) {
@@ -31897,6 +31938,10 @@ app.post("/api/admin/fixture", admin, (req, res) => {
   }
   if (req.body.postponed !== void 0) {
     f.postponed = !!req.body.postponed;
+  }
+  if (typeof req.body.aiNote === "string") {
+    f.aiNote = req.body.aiNote.trim().slice(0, 1500);
+    invalidateAgg();
   }
   if (realSchedChanged) {
     f.noAuto = false;

@@ -5906,6 +5906,21 @@ function paintMatch() {
       <button class="btn alt sm" id="btn_mtab_comm" type="button" style="font-weight:700">🎙️ Выбрать комментатора / дуэт</button>
     </div>
 
+    <div class="panel" style="border-left:4px solid #6d28d9">
+      <div class="row sp" style="margin-bottom:6px">
+        <h3 style="margin:0;font-size:16px">📝 Пометка / добавление нейросети для этого матча</h3>
+        <span class="tag" style="background:#f3e8ff;color:#6b21a8;border-color:#d8b4fe;font-weight:700">К промпту</span>
+      </div>
+      <p class="muted small" style="margin:0 0 8px">
+        Не заменяет системный промпт — просто добавляется в контекст именно этого матча, чтобы ИИ учёл ваше пожелание (драма, стиль, акцент на конкретном игроке или интриге).
+      </p>
+      <textarea id="mtab_ai_note" maxlength="1500" placeholder="Например: Принципиальная игра — добавь побольше борьбы в центре, эмоций тренеров и интриги в концовке..." style="min-height:76px;margin-bottom:8px;font:13px/1.45 system-ui,sans-serif">${e(M.adminAiNote || '')}</textarea>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn sm" id="btn_mtab_save_ai_note" type="button" style="background:#6d28d9;color:#fff;font-weight:700">💾 Сохранить пометку для матча</button>
+        ${M.adminAiNote ? `<button class="btn alt sm" id="btn_mtab_clear_ai_note" type="button">Очистить</button>` : ''}
+      </div>
+    </div>
+
     <div class="panel">
       <h3>Вопрос по матчу</h3>
       <div class="row"><input id="q" placeholder="Почему проиграла эта команда? Как сыграл такой-то игрок?" style="flex:1;min-width:240px"><button class="btn" id="ask" ${f.status !== 'done' ? 'disabled' : ''}>Спросить</button></div>
@@ -5967,6 +5982,38 @@ function paintMatch() {
           drawMatch(app, id);
         } catch (x) {
           toast('Ошибка: ' + (x.message || x));
+        }
+      };
+    }
+
+    const btnSaveAiNote = $('#btn_mtab_save_ai_note');
+    if (btnSaveAiNote) {
+      btnSaveAiNote.onclick = async () => {
+        const val = ($('#mtab_ai_note')?.value || '').trim();
+        btnSaveAiNote.disabled = true;
+        try {
+          await api('/admin/fixture', { id: f.id, aiNote: val });
+          M.adminAiNote = val;
+          toast(val ? 'Пометка для нейросети сохранена!' : 'Пометка для матча очищена');
+          drawMatch(app, id);
+        } catch (x) {
+          btnSaveAiNote.disabled = false;
+          toast('Ошибка: ' + (x.message || x), true);
+        }
+      };
+    }
+    const btnClearAiNote = $('#btn_mtab_clear_ai_note');
+    if (btnClearAiNote) {
+      btnClearAiNote.onclick = async () => {
+        btnClearAiNote.disabled = true;
+        try {
+          await api('/admin/fixture', { id: f.id, aiNote: '' });
+          M.adminAiNote = '';
+          toast('Пометка для матча очищена');
+          drawMatch(app, id);
+        } catch (x) {
+          btnClearAiNote.disabled = false;
+          toast('Ошибка: ' + (x.message || x), true);
         }
       };
     }
@@ -20876,6 +20923,18 @@ ${(r.matchFormatInfo || r.subRules || r.varInfo || r.tieBreakerInfo) ? `<div cla
         </div>
       </div>`;
     })()}</div>
+    <div class="panel" style="border-left:4px solid #7c3aed">
+      <div class="row sp" style="margin-bottom:6px;flex-wrap:wrap;gap:8px">
+        <h3 style="margin:0">📝 Пометка / добавление к промпту для нейросети</h3>
+        <select id="s_ai_note_scope" style="width:auto;max-width:320px" title="В каких запросах к нейросети прикреплять эту пометку">
+          <option value="all" ${(s.aiPromptNoteScope || 'all') === 'all' ? 'selected' : ''}>Учитывать во всех ИИ-запросах</option>
+          <option value="matches_tv" ${s.aiPromptNoteScope === 'matches_tv' ? 'selected' : ''}>Матчи, интервью, оценки и Матч ТВ</option>
+          <option value="matches" ${s.aiPromptNoteScope === 'matches' ? 'selected' : ''}>Только генерация матчей и интервью</option>
+        </select>
+      </div>
+      <p class="muted small" style="margin:0 0 8px">Это <b>не</b> замена системного промпта — базовые правила и формат JSON остаются нетронутыми. Текст ниже автоматически добавляется к запросам, чтобы нейросеть видела ваши указания (акцент тура, стиль трансляции, манера комментаторов и т.п.). Оставьте пустым, чтобы отключить.</p>
+      <textarea id="s_ai_note" maxlength="4000" placeholder="Например: В этом туре дерби повышенный накал — делай акцент на борьбе, эмоциях тренеров у бровки и живом русском языке комментаторов..." style="min-height:92px;font:13px/1.45 system-ui,sans-serif">${e(s.aiPromptNote || '')}</textarea>
+    </div>
     <div class="panel"><h3>Системный промпт матча</h3><textarea id="sys" style="min-height:220px;font:13px/1.4 ui-monospace,Consolas,monospace">${e(s.systemPrompt)}</textarea></div>
     <div class="row"><button class="btn" id="ssv">Сохранить настройки</button></div>
     <div class="panel" style="margin-top:16px"><h3>Последние запросы к нейросети</h3><div class="wrap"><table><thead><tr><th class="l">Время</th><th class="l">Задача</th><th class="l">Провайдер</th><th>мс</th><th class="l">Результат</th></tr></thead><tbody>${ov.log.map(l => `<tr><td class="l">${new Date(l.ts).toLocaleTimeString('ru-RU')}</td><td class="l">${e(l.task)}</td><td class="l">${e(l.p)}</td><td>${l.ms}</td><td class="l small" style="white-space:normal">${l.ok ? 'ок' : e(l.err)}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Пока пусто</td></tr>'}</tbody></table></div></div>`;
@@ -21064,7 +21123,7 @@ ${(r.matchFormatInfo || r.subRules || r.varInfo || r.tieBreakerInfo) ? `<div cla
       const flyeroHoursRaw = $('#s_flyero_hours')?.value;
       const flyeroIntervalHours = flyeroHoursRaw !== undefined && flyeroHoursRaw !== '' ? Number(flyeroHoursRaw) : undefined;
       const techDefeatComps = Array.from(ab.querySelectorAll('.tdef-comp:checked')).map(x => x.value);
-      const r = await act(() => api('/admin/settings', { keys, models, databaseUrl: $('#s_database_url')?.value || '', clearDatabaseUrl: !!(clearDbEl && clearDbEl.checked), workerUrl: $('#s_worker_url').value.trim(), workerSecret: $('#s_worker_secret').value, grounding: $('#gr').checked, secPerMin: $('#spm').value, breakSec: $('#brk').value, tgToken: $('#tgt').value, tgChat: $('#tgc').value, siteUrl: $('#url').value, flyeroEnabled: $('#s_flyero_enabled') ? $('#s_flyero_enabled').checked : undefined, flyeroIntervalHours, requireFlyeroOutsideTg: $('#s_flyero_outside_tg') ? $('#s_flyero_outside_tg').checked : undefined, flyeroApiKey: $('#s_flyero_key')?.value?.trim() || '', clearFlyeroApiKey: !!(clearFlyeroEl && clearFlyeroEl.checked), squadMax: $('#sqm').value, chunks: $('#chk').value, auto: $('#auto').checked, techDefeat: $('#tdef').checked, techDefeatComps, systemPrompt: $('#sys').value }), r => {
+      const r = await act(() => api('/admin/settings', { keys, models, databaseUrl: $('#s_database_url')?.value || '', clearDatabaseUrl: !!(clearDbEl && clearDbEl.checked), workerUrl: $('#s_worker_url').value.trim(), workerSecret: $('#s_worker_secret').value, grounding: $('#gr').checked, secPerMin: $('#spm').value, breakSec: $('#brk').value, tgToken: $('#tgt').value, tgChat: $('#tgc').value, siteUrl: $('#url').value, flyeroEnabled: $('#s_flyero_enabled') ? $('#s_flyero_enabled').checked : undefined, flyeroIntervalHours, requireFlyeroOutsideTg: $('#s_flyero_outside_tg') ? $('#s_flyero_outside_tg').checked : undefined, flyeroApiKey: $('#s_flyero_key')?.value?.trim() || '', clearFlyeroApiKey: !!(clearFlyeroEl && clearFlyeroEl.checked), squadMax: $('#sqm').value, chunks: $('#chk').value, auto: $('#auto').checked, techDefeat: $('#tdef').checked, techDefeatComps, aiPromptNote: $('#s_ai_note')?.value ?? '', aiPromptNoteScope: $('#s_ai_note_scope')?.value || 'all', systemPrompt: $('#sys').value }), r => {
         if (r?.databaseUrlChanged) {
           if (r.pgActive) return 'Настройки сохранены · PostgreSQL подключён!';
           if (r.pgError) return 'Настройки сохранены · PostgreSQL недоступен: ' + r.pgError;
