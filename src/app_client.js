@@ -12421,8 +12421,52 @@ function clientMatchStartersToSlots(slotList, starterIds, poolById) {
   }
   return slotList.slice(0, n).map((slotPos, idx) => ({ idx, slotPos, pid: assigned[idx] }));
 }
+function clientAreExplicitSlotsCorrupted(savedSlots, starterIds, formation, poolById) {
+  const starters = Array.isArray(starterIds) ? starterIds : [];
+  const n = starters.length;
+  if (!n || !Array.isArray(savedSlots) || savedSlots.length !== n) return true;
+  const stSet = new Set(starters);
+  const used = new Set();
+  const freq = {};
+  let hasPrimaryGkStarter = false;
+  for (const pid of starters) {
+    if (clientNormPos(poolById?.[pid]?.pos || '') === 'ВР') {
+      hasPrimaryGkStarter = true;
+      break;
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const it = savedSlots[i];
+    const pid = String(it?.pid || '').trim();
+    const normSlot = clientNormPos(it?.slot || it?.slotPos || '');
+    if (!pid || !stSet.has(pid) || used.has(pid)) return true;
+    if (!normSlot || !CLIENT_POSES.includes(normSlot)) return true;
+    used.add(pid);
+    freq[normSlot] = (freq[normSlot] || 0) + 1;
+  }
+  const counts = Object.values(freq);
+  const maxFreq = counts.length ? Math.max(...counts) : 0;
+  const gkCount = freq['ВР'] || 0;
+  if (n >= 5 && gkCount >= 2) return true;
+  if (n >= 6 && maxFreq >= Math.max(6, Math.ceil(n * 0.65))) return true;
+  if (n >= 6 && hasPrimaryGkStarter && gkCount === 0 && maxFreq >= 4) return true;
+  if (n >= 8 && Object.keys(freq).length <= 2) {
+    const defSlots = clientFormationSlots(formation || '4-3-3', n);
+    if (new Set(defSlots).size >= 3) return true;
+  }
+  return false;
+}
 function clientPatchSlotsOnChange(prevSlots, starterIds, poolById) {
   if (!Array.isArray(prevSlots) || !Array.isArray(starterIds) || !starterIds.length || prevSlots.length !== starterIds.length) return prevSlots;
+  if (prevSlots.length >= 6) {
+    const freq = {};
+    for (const x of prevSlots) {
+      const s = clientNormPos(x?.slot || 'ЦП');
+      freq[s] = (freq[s] || 0) + 1;
+    }
+    const maxF = Math.max(...Object.values(freq));
+    if (maxF >= Math.max(6, Math.ceil(prevSlots.length * 0.65))) return [];
+  }
   const sSet = new Set(starterIds);
   const oldSet = new Set(prevSlots.map(x => x?.pid).filter(Boolean));
   const added = starterIds.filter(id => !oldSet.has(id));
@@ -12438,26 +12482,30 @@ function clientPatchSlotsOnChange(prevSlots, starterIds, poolById) {
   if (vacIdxs.length !== added.length) return prevSlots;
   const matched = clientMatchStartersToSlots(vacSlotNames, added, poolById);
   const next = prevSlots.map(x => ({ ...x }));
+  let hasSevereAddition = added.length > 1;
   vacIdxs.forEach((slotIdx, mIdx) => {
-    next[slotIdx].pid = matched[mIdx]?.pid || added[mIdx] || '';
+    const pid = matched[mIdx]?.pid || added[mIdx] || '';
+    next[slotIdx].pid = pid;
+    const fit = clientPosFit(poolById?.[pid] || 'ЦП', next[slotIdx].slot || 'ЦП');
+    if (fit.severity === 'critical' || fit.severity === 'forced') hasSevereAddition = true;
   });
-  return next.every(x => x.pid) ? next : prevSlots;
+  if (!next.every(x => x.pid)) return prevSlots;
+  if (hasSevereAddition) {
+    const slotNames = next.map(x => clientNormPos(x.slot || 'ЦП'));
+    return clientMatchStartersToSlots(slotNames, starterIds, poolById).map(a => ({ slot: a.slotPos, pid: a.pid }));
+  }
+  return next;
 }
 function clientAssignSlots(formation, starterIds, savedSlots, poolById) {
   const n = (starterIds || []).length;
   if (!n) return [];
   const slotList = clientFormationSlots(formation, n);
-  const stSet = new Set(starterIds);
-  if (Array.isArray(savedSlots) && savedSlots.length === n) {
-    const used = new Set();
-    const ok = savedSlots.every(it => it && it.pid && stSet.has(it.pid) && !used.has(it.pid) && (used.add(it.pid), true));
-    if (ok && used.size === n) {
-      return savedSlots.map((it, idx) => {
-        const normSlot = clientNormPos(it.slot || slotList[idx]);
-        const slotPos = CLIENT_POSES.includes(normSlot) ? normSlot : slotList[idx];
-        return { idx, slotPos, pid: it.pid };
-      });
-    }
+  if (!clientAreExplicitSlotsCorrupted(savedSlots, starterIds, formation, poolById)) {
+    return savedSlots.map((it, idx) => {
+      const normSlot = clientNormPos(it.slot || slotList[idx]);
+      const slotPos = CLIENT_POSES.includes(normSlot) ? normSlot : slotList[idx];
+      return { idx, slotPos, pid: it.pid };
+    });
   }
   return clientMatchStartersToSlots(slotList, starterIds, poolById);
 }
@@ -12548,7 +12596,7 @@ function renderInteractivePitchSlotsEditor({
   const swapSrcName = swapSrcItem ? (poolById[swapSrcItem.pid]?.name || swapSrcItem.pid) : '';
 
   const rowsHtml = layout.rowsTopToBottom.map(row => `
-    <div class="pitch-edit-row">
+    <div class="pitch-edit-row" data-row-cnt="${row.items.length}">
       ${row.items.map(rIt => {
         const item = assigned[rIt.slotIdx];
         if (!item) return '';
@@ -12573,7 +12621,7 @@ function renderInteractivePitchSlotsEditor({
             <select class="${slotPosCls}" data-slot-idx="${item.slotIdx}" title="Позиция слота в схеме">${slotPosOpts}</select>
             <span class="pitch-edit-fit-pill" style="background:${fit.bg};color:${fit.color};border:1px solid ${fit.border}" title="${e(fit.badge)}">${fitShort}</span>
           </div>
-          <div class="pitch-edit-circle ${sideTheme} ${item.slotPos === 'ВР' ? 'gk' : ''}" style="border-color:${ringColor}">
+          <div class="pitch-edit-circle ${sideTheme} ${item.slotPos === 'ВР' ? 'gk' : ''}" style="border-color:${ringColor}${isLocked ? '' : ';touch-action:none'}" title="${isLocked ? '' : 'Потяните за кружок или нажмите для обмена'}">
             <span>${e(item.slotPos)}</span>
             ${isCap ? '<span class="pitch-edit-cap" title="Капитан">©</span>' : ''}
             ${isAdmin && fatReadiness !== null ? `<span class="pitch-edit-fat" style="background:${fatCol};color:#fff">${fatReadiness}%</span>` : ''}
@@ -12583,6 +12631,16 @@ function renderInteractivePitchSlotsEditor({
         </div>`;
       }).join('')}
     </div>`).join('');
+
+  const renderSwapBannerHtml = srcIdx => {
+    const srcIt = srcIdx != null ? assigned[srcIdx] : null;
+    if (!srcIt) return '';
+    const srcNm = poolById[srcIt.pid]?.name || srcIt.pid;
+    return `<div class="pitch-edit-swap-banner">
+      <span>🔄 Выбран <b>${e(srcNm)}</b> (${e(srcIt.slotPos)}) — нажмите на другую карточку на поле для обмена местами.</span>
+      <button type="button" class="btn sm alt pitch-cancel-swap-btn" style="padding:2px 8px;font-size:11px">Отмена</button>
+    </div>`;
+  };
 
   wrap.innerHTML = `
     <div class="pitch-edit-head">
@@ -12596,10 +12654,7 @@ function renderInteractivePitchSlotsEditor({
         ${hasCustomSlots && resetBtnId ? `<button type="button" class="btn sm alt" id="${resetBtnId}" style="font-size:11.5px;padding:3px 9px" title="Вернуть стандартные позиции схемы ${e(fmLabel)}">↺ Сбросить позиции</button>` : ''}
       </div>
     </div>
-    ${swapSrcItem ? `<div class="pitch-edit-swap-banner">
-      <span>🔄 Выбран <b>${e(swapSrcName)}</b> (${e(swapSrcItem.slotPos)}) — нажмите на любую другую карточку на поле для обмена местами.</span>
-      <button type="button" class="btn sm alt pitch-cancel-swap-btn" style="padding:2px 8px;font-size:11px">Отмена</button>
-    </div>` : ''}
+    <div class="pitch-edit-swap-slot">${renderSwapBannerHtml(wrap._swapSrcIdx)}</div>
     <div class="pitch-edit-board ${layout.rowsTopToBottom.length >= 5 ? 'compact-rows' : ''}">
       <div class="m-pitch-line-mid"></div>
       <div class="m-pitch-circle-mid"></div>
@@ -12609,9 +12664,28 @@ function renderInteractivePitchSlotsEditor({
       <div class="pitch-edit-rows">${rowsHtml}</div>
       <div class="pitch-edit-dir"><span>▼ Свои ворота</span><span>Игроков на поле: ${assigned.length}</span></div>
     </div>
-    <div class="muted small" style="margin-top:7px">Перетащите карточку игрока на другую позицию (или нажмите на двух игроков по очереди), чтобы поменять их местами; позицию (ЛЗ, ЦП, ЦФ и др.) можно изменить прямо в белом списке на карточке.</div>
+    <div class="muted small" style="margin-top:7px">Потяните за кружок игрока на нужную позицию (или нажмите на двух игроков по очереди), чтобы поменять их местами; в белом списке вверху меняется позиция в схеме, в нижнем списке — игрок.</div>
     ${forcedList.length ? `<div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:#fffbeb;border:1px solid #fcd34d;color:#b45309;font-size:12px"><b>⚠ Предупреждение по роли:</b> ${e(forcedList.join('; '))} — крайне непривычная позиция (ВР в поле/в ворота или ЦЗ↔ЦФ); оценивается симулятором с учётом профиля игрока.</div>` : ''}
   `;
+
+  const syncSwapSelectionUi = () => {
+    wrap.querySelectorAll('.pitch-edit-node[data-pitch-slot-idx]').forEach(el => {
+      const idx = Number(el.dataset.pitchSlotIdx);
+      el.classList.toggle('is-swap-src', wrap._swapSrcIdx === idx);
+    });
+    const bannerSlot = wrap.querySelector('.pitch-edit-swap-slot');
+    if (bannerSlot) {
+      bannerSlot.innerHTML = renderSwapBannerHtml(wrap._swapSrcIdx);
+      bannerSlot.querySelector('.pitch-cancel-swap-btn')?.addEventListener('click', () => {
+        wrap._swapSrcIdx = null;
+        syncSwapSelectionUi();
+      });
+    }
+  };
+  wrap.querySelector('.pitch-cancel-swap-btn')?.addEventListener('click', () => {
+    wrap._swapSrcIdx = null;
+    syncSwapSelectionUi();
+  });
 
   wrap.querySelector(`#${autoBtnId}`)?.addEventListener('click', () => {
     if (isLocked) return;
@@ -12625,10 +12699,6 @@ function renderInteractivePitchSlotsEditor({
       if (onResetSlots) onResetSlots();
     });
   }
-  wrap.querySelector('.pitch-cancel-swap-btn')?.addEventListener('click', () => {
-    wrap._swapSrcIdx = null;
-    onUpdateSlots(workingSlots);
-  });
   wrap.querySelectorAll(`.${slotPosCls}`).forEach(sel => {
     sel.addEventListener('change', () => {
       if (isLocked) return;
@@ -12656,6 +12726,14 @@ function renderInteractivePitchSlotsEditor({
 
   if (!isLocked) {
     let dragFromIdx = null;
+    let touchState = null;
+    let suppressClickUntil = 0;
+    const clearTouchVisuals = () => {
+      if (touchState?.timer) clearTimeout(touchState.timer);
+      if (touchState?.ghost) touchState.ghost.remove();
+      wrap.querySelectorAll('.pitch-edit-node.is-dragging-src').forEach(el => el.classList.remove('is-dragging-src'));
+      wrap.querySelectorAll('.pitch-edit-node.is-drop-over').forEach(el => el.classList.remove('is-drop-over'));
+    };
     const swapSlots = (idxA, idxB) => {
       if (idxA == null || idxB == null || idxA === idxB) return;
       const next = workingSlots.map(x => ({ ...x }));
@@ -12665,6 +12743,22 @@ function renderInteractivePitchSlotsEditor({
       next[idxB].pid = tmpPid;
       wrap._swapSrcIdx = null;
       onUpdateSlots(next);
+    };
+    const activateTouchDrag = st => {
+      if (!st || st.active) return;
+      st.active = true;
+      st.node.classList.add('is-dragging-src');
+      const rect = st.node.getBoundingClientRect();
+      const ghost = st.node.cloneNode(true);
+      ghost.classList.remove('is-swap-src', 'is-drop-over', 'is-dragging-src');
+      ghost.classList.add('pitch-drag-ghost');
+      ghost.style.width = `${rect.width}px`;
+      ghost.style.left = `${st.curX - rect.width / 2}px`;
+      ghost.style.top = `${st.curY - rect.height / 2}px`;
+      document.body.appendChild(ghost);
+      st.ghost = ghost;
+      st.halfW = rect.width / 2;
+      st.halfH = rect.height / 2;
     };
     wrap.querySelectorAll('.pitch-edit-node[data-pitch-slot-idx]').forEach(node => {
       const idx = Number(node.dataset.pitchSlotIdx);
@@ -12703,22 +12797,94 @@ function renderInteractivePitchSlotsEditor({
           swapSlots(from, idx);
         }
       });
+      node.addEventListener('touchstart', ev => {
+        if (ev.touches.length !== 1 || ev.target.closest('select,button')) return;
+        const t = ev.touches[0];
+        clearTouchVisuals();
+        const st = {
+          srcIdx: idx,
+          node,
+          startX: t.clientX,
+          startY: t.clientY,
+          curX: t.clientX,
+          curY: t.clientY,
+          startedOnCircle: !!ev.target.closest('.pitch-edit-circle'),
+          active: false,
+          ghost: null,
+          overIdx: null,
+          halfW: 45,
+          halfH: 50,
+          timer: null
+        };
+        st.timer = setTimeout(() => {
+          if (touchState === st && !st.active) {
+            activateTouchDrag(st);
+          }
+        }, 180);
+        touchState = st;
+      }, { passive: true });
+      node.addEventListener('touchmove', ev => {
+        if (!touchState || touchState.srcIdx !== idx || !ev.touches.length) return;
+        const t = ev.touches[0];
+        touchState.curX = t.clientX;
+        touchState.curY = t.clientY;
+        const dist = Math.hypot(t.clientX - touchState.startX, t.clientY - touchState.startY);
+        if (!touchState.active) {
+          if (touchState.startedOnCircle && dist > 6) {
+            if (touchState.timer) { clearTimeout(touchState.timer); touchState.timer = null; }
+            activateTouchDrag(touchState);
+          } else if (!touchState.startedOnCircle && dist > 10) {
+            clearTouchVisuals();
+            touchState = null;
+            return;
+          } else {
+            return;
+          }
+        }
+        ev.preventDefault();
+        if (touchState.ghost) {
+          touchState.ghost.style.left = `${t.clientX - touchState.halfW}px`;
+          touchState.ghost.style.top = `${t.clientY - touchState.halfH}px`;
+        }
+        const elUnder = document.elementFromPoint(t.clientX, t.clientY);
+        const targetNode = elUnder?.closest?.('.pitch-edit-node[data-pitch-slot-idx]');
+        wrap.querySelectorAll('.pitch-edit-node.is-drop-over').forEach(el => {
+          if (el !== targetNode) el.classList.remove('is-drop-over');
+        });
+        const tIdx = targetNode ? Number(targetNode.dataset.pitchSlotIdx) : null;
+        if (targetNode && wrap.contains(targetNode) && Number.isFinite(tIdx) && tIdx !== idx) {
+          targetNode.classList.add('is-drop-over');
+          touchState.overIdx = tIdx;
+        } else {
+          touchState.overIdx = null;
+        }
+      }, { passive: false });
+      const endTouch = ev => {
+        if (!touchState || touchState.srcIdx !== idx) return;
+        const st = touchState;
+        const wasActive = st.active;
+        const dropTargetIdx = st.overIdx;
+        clearTouchVisuals();
+        touchState = null;
+        if (wasActive) {
+          suppressClickUntil = Date.now() + 450;
+          if (ev.cancelable) ev.preventDefault();
+          if (ev.type === 'touchend' && dropTargetIdx != null && dropTargetIdx !== idx) {
+            swapSlots(idx, dropTargetIdx);
+          }
+        }
+      };
+      node.addEventListener('touchend', endTouch, { passive: false });
+      node.addEventListener('touchcancel', endTouch);
       node.addEventListener('click', ev => {
+        if (Date.now() < suppressClickUntil) return;
         if (ev.target.closest('select,button')) return;
         if (wrap._swapSrcIdx == null) {
           wrap._swapSrcIdx = idx;
-          renderInteractivePitchSlotsEditor({
-            wrap, fm, sPids, currentSlots: workingSlots, poolById, roles, isAdmin,
-            fFatMap, fAvailMap, sideTheme, slotPosCls, slotPickCls, autoBtnId, resetBtnId,
-            titleText, emptyMsg, isLocked, allowAnyCount, onSyncSlots, onUpdateSlots, onResetSlots, onAutoSlots
-          });
+          syncSwapSelectionUi();
         } else if (wrap._swapSrcIdx === idx) {
           wrap._swapSrcIdx = null;
-          renderInteractivePitchSlotsEditor({
-            wrap, fm, sPids, currentSlots: workingSlots, poolById, roles, isAdmin,
-            fFatMap, fAvailMap, sideTheme, slotPosCls, slotPickCls, autoBtnId, resetBtnId,
-            titleText, emptyMsg, isLocked, allowAnyCount, onSyncSlots, onUpdateSlots, onResetSlots, onAutoSlots
-          });
+          syncSwapSelectionUi();
         } else {
           swapSlots(wrap._swapSrcIdx, idx);
         }
@@ -13357,8 +13523,7 @@ function lineupForm(box, f, c, withT, app) {
         schedulePreview();
       },
       onAutoSlots: defaultSlotsList => {
-        const targetSlots = currentSlots.length === sPids.length ? currentSlots.map(x => x.slot) : defaultSlotsList;
-        const rematched = clientMatchStartersToSlots(targetSlots, sPids, poolById);
+        const rematched = clientMatchStartersToSlots(defaultSlotsList, sPids, poolById);
         currentSlots = rematched.map(a => ({ slot: a.slotPos, pid: a.pid }));
         renderSlotsEditor();
         applyLineupLockUi();
@@ -13554,15 +13719,18 @@ function lineupForm(box, f, c, withT, app) {
       if (box.isConnected) applyLineupLockUi();
     }, initialLockInfo.remainingToLockMs + 250);
   }
+  let fmEditTimer = null;
   const handleFormationEdit = () => {
     if (isLineupLocked()) return;
     const fmVal = String(box.querySelector('.fm')?.value || '').trim();
-    if (isCompleteFormation(fmVal) && fmVal !== lastValidFm) {
+    if (!isCompleteFormation(fmVal)) return;
+    const normVal = clientNormalizeFormationStr(fmVal);
+    if (normVal !== clientNormalizeFormationStr(lastValidFm)) {
       lastValidFm = fmVal;
       currentSlots = [];
+      renderSlotsEditor();
+      applyLineupLockUi();
     }
-    renderSlotsEditor();
-    applyLineupLockUi();
   };
   box.addEventListener('change', ev => {
     if (isLineupLocked()) return;
@@ -13573,6 +13741,7 @@ function lineupForm(box, f, c, withT, app) {
       renderRolesEditor();
       applyLineupLockUi();
     } else if (ev.target.matches('.fm')) {
+      clearTimeout(fmEditTimer);
       cnt();
       handleFormationEdit();
       renderRolesEditor();
@@ -13580,11 +13749,16 @@ function lineupForm(box, f, c, withT, app) {
     }
   });
   box.querySelector('.fm')?.addEventListener('input', () => {
-    handleFormationEdit();
+    clearTimeout(fmEditTimer);
+    fmEditTimer = setTimeout(() => {
+      handleFormationEdit();
+      schedulePreview();
+    }, 360);
   });
   box.querySelectorAll('.fm-preset-chip[data-fm-preset]').forEach(btn => {
     btn.addEventListener('click', () => {
       if (isLineupLocked()) return;
+      clearTimeout(fmEditTimer);
       const fmEl = box.querySelector('.fm');
       if (!fmEl) return;
       fmEl.value = btn.dataset.fmPreset;
@@ -13846,15 +14020,21 @@ function lineupForm(box, f, c, withT, app) {
     box.querySelectorAll('.role-pick').forEach(sel => {
       if (sel.value) rolesPayload[sel.dataset.role] = sel.value;
     });
-    const slotsPayload = [...box.querySelectorAll('.slot-pick')]
+    const normalizedFm = clientNormalizeFormationStr(box.querySelector('.fm').value);
+    const fmChangedBeforeRender = normalizedFm !== clientNormalizeFormationStr(lastValidFm);
+    let slotsPayload = [...box.querySelectorAll('.slot-pick')]
       .sort((a, b) => Number(a.dataset.slotIdx) - Number(b.dataset.slotIdx))
       .map(sel => ({
         slot: box.querySelector(`.slot-pos-pick[data-slot-idx="${sel.dataset.slotIdx}"]`)?.value || sel.dataset.slotPos,
         pid: sel.value
       }));
+    if (fmChangedBeforeRender || slotsPayload.length !== starters.length || clientAreExplicitSlotsCorrupted(slotsPayload, starters, normalizedFm, poolById)) {
+      const baseSlots = fmChangedBeforeRender ? [] : currentSlots;
+      slotsPayload = clientAssignSlots(normalizedFm, starters, baseSlots, poolById).map(a => ({ slot: a.slotPos, pid: a.pid }));
+    }
     const r = await act(() => api('/club/lineup', withT({
       fid: f.id,
-      formation: clientNormalizeFormationStr(box.querySelector('.fm').value),
+      formation: normalizedFm,
       starters,
       bench,
       slots: (slotsPayload.length === starters.length && slotsPayload.length > 0) ? slotsPayload : undefined,
@@ -14224,8 +14404,7 @@ function intraLineupForm(box, f, c, withT, app) {
           renderTacticsPane();
         },
         onAutoSlots: defaultSlotsList => {
-          const targetSlots = stSide.slots.length === sPids.length ? stSide.slots.map(x => x.slot) : defaultSlotsList;
-          stSide.slots = clientMatchStartersToSlots(targetSlots, sPids, poolById).map(x => ({ slot: x.slotPos, pid: x.pid }));
+          stSide.slots = clientMatchStartersToSlots(defaultSlotsList, sPids, poolById).map(x => ({ slot: x.slotPos, pid: x.pid }));
           renderTacticsPane();
         }
       });
@@ -14305,11 +14484,11 @@ function intraLineupForm(box, f, c, withT, app) {
     activeSide = btn.dataset.iside;
     renderTacticsPane();
   });
-  box.querySelector('#intra_fm')?.addEventListener('input', ev => {
-    if (isIntraLocked()) return;
-    const val = String(ev.target.value || '').trim();
-    sideState[activeSide].formation = ev.target.value;
-    if (isCompleteFormation(val) && val !== sideState[activeSide].lastValidFm) {
+  let intraFmTimer = null;
+  const applyIntraFmValue = rawVal => {
+    const val = String(rawVal || '').trim();
+    sideState[activeSide].formation = rawVal;
+    if (isCompleteFormation(val) && clientNormalizeFormationStr(val) !== clientNormalizeFormationStr(sideState[activeSide].lastValidFm)) {
       sideState[activeSide].lastValidFm = val;
       sideState[activeSide].slots = [];
       const curFocus = document.activeElement;
@@ -14321,10 +14500,22 @@ function intraLineupForm(box, f, c, withT, app) {
         if (selStart != null) restored.setSelectionRange(selStart, selStart);
       }
     }
+  };
+  box.querySelector('#intra_fm')?.addEventListener('input', ev => {
+    if (isIntraLocked()) return;
+    sideState[activeSide].formation = ev.target.value;
+    clearTimeout(intraFmTimer);
+    intraFmTimer = setTimeout(() => applyIntraFmValue(ev.target.value), 360);
+  });
+  box.querySelector('#intra_fm')?.addEventListener('change', ev => {
+    if (isIntraLocked()) return;
+    clearTimeout(intraFmTimer);
+    applyIntraFmValue(ev.target.value);
   });
   box.querySelectorAll('.intra-fm-chip[data-intra-fm-preset]').forEach(btn => {
     btn.addEventListener('click', () => {
       if (isIntraLocked()) return;
+      clearTimeout(intraFmTimer);
       const fm = btn.dataset.intraFmPreset;
       sideState[activeSide].formation = fm;
       sideState[activeSide].lastValidFm = fm;

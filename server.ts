@@ -14539,12 +14539,60 @@ function evaluatePositionFit(playerOrPos: any, slotPos: string) {
   }
   return best;
 }
+function areExplicitSlotsCorrupted(explicitSlots: any, starterIds: string[], formation?: string): boolean {
+  const starters = Array.isArray(starterIds) ? starterIds : [];
+  const n = starters.length;
+  if (!n || !Array.isArray(explicitSlots) || explicitSlots.length !== n) return true;
+  const validSet = new Set(starters);
+  const seen = new Set<string>();
+  const freq: Record<string, number> = {};
+  let hasPrimaryGkStarter = false;
+  for (const pid of starters) {
+    if (player(pid)?.pos === "ВР") {
+      hasPrimaryGkStarter = true;
+      break;
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const item = explicitSlots[i];
+    const pid = String(typeof item === "string" ? item : item?.pid || "").trim();
+    const rawSlot = typeof item === "object" && item?.slot ? normPosCode(String(item.slot)) : "";
+    if (!pid || !validSet.has(pid) || seen.has(pid)) return true;
+    if (!rawSlot || !POSES.includes(rawSlot)) return true;
+    seen.add(pid);
+    freq[rawSlot] = (freq[rawSlot] || 0) + 1;
+  }
+  const counts = Object.values(freq);
+  const maxFreq = counts.length ? Math.max(...counts) : 0;
+  const gkCount = freq["ВР"] || 0;
+  if (n >= 5 && gkCount >= 2) return true;
+  if (n >= 6 && maxFreq >= Math.max(6, Math.ceil(n * 0.65))) return true;
+  if (n >= 6 && hasPrimaryGkStarter && gkCount === 0 && maxFreq >= 4) return true;
+  if (n >= 8 && Object.keys(freq).length <= 2) {
+    const defSlots = formationSlots(formation || "4-3-3", n);
+    if (new Set(defSlots).size >= 3) return true;
+  }
+  return false;
+}
+function repairSavedLineupSlotsIfCorrupted(L: any): boolean {
+  if (!L || typeof L !== "object" || !Array.isArray(L.starters) || !L.starters.length) return false;
+  if (!Array.isArray(L.slots) || !L.slots.length) return false;
+  if (!areExplicitSlotsCorrupted(L.slots, L.starters, L.formation)) return false;
+  const sr = assignFormationSlots(L.formation || "4-3-3", L.starters);
+  if (sr.entries.length === L.starters.length) {
+    L.starters = sr.entries.map((e: any) => e.pid);
+    L.slots = sr.entries.map((e: any) => ({ slot: e.slotPos, pid: e.pid }));
+  } else {
+    delete L.slots;
+  }
+  return true;
+}
 function assignFormationSlots(formation: string, starterIds: string[], explicitSlots?: any) {
   const starters = (starterIds || []).slice(0, 11);
   if (!starters.length) return { entries: [] as any[], byPid: {} as Record<string, any> };
   const slots = formationSlots(formation, starters.length);
   const validSet = new Set(starters);
-  if (Array.isArray(explicitSlots) && explicitSlots.length === starters.length) {
+  if (Array.isArray(explicitSlots) && explicitSlots.length === starters.length && !areExplicitSlotsCorrupted(explicitSlots, starters, formation)) {
     const seen = new Set<string>();
     const parsed: any[] = [];
     let ok = true;
@@ -14737,8 +14785,14 @@ function sanitizeLineupForFixture(L: any, tid: string, f: any) {
   };
 }
 function pruneUnavailableFromSavedLineups(targetTid?: string) {
-  if (!db?.lineups || typeof db.lineups !== "object") return false;
   let changed = false;
+  if (db?.tactics && typeof db.tactics === "object") {
+    for (const [tid, tac] of Object.entries(db.tactics) as [string, any][]) {
+      if (targetTid && tid !== targetTid) continue;
+      if (repairSavedLineupSlotsIfCorrupted(tac)) changed = true;
+    }
+  }
+  if (!db?.lineups || typeof db.lineups !== "object") return changed;
   for (const f of db.fixtures || []) {
     if (f.status !== "scheduled") continue;
     for (const side of ["home", "away"] as const) {
@@ -14747,8 +14801,10 @@ function pruneUnavailableFromSavedLineups(targetTid?: string) {
       const k = lineupKey(f, tid, side);
       const L = db.lineups[k];
       if (!L) continue;
+      const slotsRepaired = repairSavedLineupSlotsIfCorrupted(L);
       const next = sanitizeLineupForFixture(L, tid, f);
       if (
+        slotsRepaired ||
         next.starters.length !== (Array.isArray(L.starters) ? L.starters.length : 0) ||
         next.bench.length !== (Array.isArray(L.bench) ? L.bench.length : 0) ||
         (next.plannedSubs || []).length !== (Array.isArray(L.plannedSubs) ? L.plannedSubs.length : 0) ||
@@ -27549,6 +27605,8 @@ app.get("/api/club", needClub, (req, res) => {
     if (intra) {
       const homeLineup = db.lineups[lineupKey(f, req.tid, "home")] || null;
       const awayLineup = db.lineups[lineupKey(f, req.tid, "away")] || null;
+      if (repairSavedLineupSlotsIfCorrupted(homeLineup)) save();
+      if (repairSavedLineupSlotsIfCorrupted(awayLineup)) save();
       const autoHome = getLineup(f, req.tid, "home");
       const usedH = new Set<string>([...(autoHome.starters || []), ...(autoHome.bench || [])]);
       let autoAway = getLineup(f, req.tid, "away", usedH);
@@ -27576,10 +27634,12 @@ app.get("/api/club", needClub, (req, res) => {
         oppLogo: teamLogo(req.tid)
       };
     }
+    const savedClubLineup = db.lineups[f.id + ":" + req.tid] || null;
+    if (repairSavedLineupSlotsIfCorrupted(savedClubLineup)) save();
     return {
       ...pubFx(f),
       ...lockOverrides,
-      lineup: db.lineups[f.id + ":" + req.tid] || null,
+      lineup: savedClubLineup,
       auto: getLineup(f, req.tid),
       ...(extraRosterPlayers ? { extraRosterPlayers } : {}),
       techRisk: isTechDefeatEnabledForFixture(f) ? techProblems(f, req.tid).filter((x) => x !== "\u043D\u0435 \u043F\u043E\u0434\u0430\u043D \u0441\u043E\u0441\u0442\u0430\u0432 \u043D\u0430 \u043C\u0430\u0442\u0447") : [],
