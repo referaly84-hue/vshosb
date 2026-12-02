@@ -1536,6 +1536,19 @@ window.openMatchScheduleModal = async function(fixtureOrId, onSaved) {
         </div>
       </div>
 
+      <!-- Статус переноса матча -->
+      <div style="background:#fffbeb;padding:10px 14px;border-radius:8px;border:1px solid #fde68a;margin-bottom:12px">
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;user-select:none">
+          <input id="sched_modal_postponed" type="checkbox" ${f.postponed ? 'checked' : ''} style="margin-top:2px;width:auto">
+          <div>
+            <div style="font-size:13px;font-weight:700;color:#92400e">📅 Отметить как перенос матча</div>
+            <div class="small" style="color:#b45309;line-height:1.35;margin-top:2px">
+              Если включено — клубы с уже поданным составом не смогут его менять. Если выключено — дату и время можно менять свободно, а правки состава остаются доступными.
+            </div>
+          </div>
+        </label>
+      </div>
+
       <!-- Снятие всех ограничений на один матч -->
       <div style="background:#ecfeff;padding:10px 14px;border-radius:8px;border:1px solid #67e8f9;margin-bottom:14px">
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;user-select:none">
@@ -1578,6 +1591,7 @@ window.openMatchScheduleModal = async function(fixtureOrId, onSaved) {
     const rtInput = mEl.querySelector('#sched_modal_rt');
     const stadiumInput = mEl.querySelector('#sched_modal_stadium');
     const neutralInput = mEl.querySelector('#sched_modal_neutral');
+    const postponedInput = mEl.querySelector('#sched_modal_postponed');
     const noRestrictionsInput = mEl.querySelector('#sched_modal_no_restrictions');
 
     const isCupRplFx = (x) => {
@@ -1669,6 +1683,7 @@ window.openMatchScheduleModal = async function(fixtureOrId, onSaved) {
       const rTime = rtInput.value.trim();
       const stadium = stadiumInput.value.trim();
       const neutralField = neutralInput.checked;
+      const postponed = !!postponedInput?.checked;
       const noRestrictions = !!noRestrictionsInput?.checked;
 
       if (!/^\d{4}-\d{2}-\d{2}$/.test(gDate)) {
@@ -1697,6 +1712,7 @@ window.openMatchScheduleModal = async function(fixtureOrId, onSaved) {
           realTime: rTime,
           stadium,
           neutralField,
+          postponed,
           noRestrictions,
           force: true
         });
@@ -4549,9 +4565,10 @@ async function pgFixtures(app, comp = 'rpl', round) {
     const curRt = firstActive?.realTime || firstActive?.time || '19:00';
     return `<div class="panel" style="margin-bottom:12px;padding:10px 14px;background:var(--soft);border:1px solid var(--line)">
       <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
-        <span class="small"><b>Перенос всего тура (реальное время):</b></span>
+        <span class="small"><b>Сдвиг даты всего тура (реальное время):</b></span>
         <input type="date" id="fx_round_real_date" value="${e(curRd)}" style="width:155px" title="Новая дата реального времени (МСК) для всего тура">
-        <button class="btn alt sm" id="fx_btn_move_round_date" title="Перенести весь тур на выбранную дату, оставив время каждого матча прежним">📅 Перенести весь тур</button>
+        <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;user-select:none;color:#92400e"><input type="checkbox" id="fx_round_mark_postponed" style="width:auto"><span>Отметить как перенос</span></label>
+        <button class="btn alt sm" id="fx_btn_move_round_date" title="Изменить дату всего тура на выбранную, оставив время каждого матча прежним">📅 Применить к туру</button>
         <span class="small muted">время каждого матча сохранится</span>
       </div>
       <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)">
@@ -4606,10 +4623,11 @@ async function pgFixtures(app, comp = 'rpl', round) {
   if (btnFxMoveDate) {
     btnFxMoveDate.onclick = async () => {
       const rDate = ($('#fx_round_real_date')?.value || '').trim();
+      const markPostponed = !!$('#fx_round_mark_postponed')?.checked;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(rDate)) return toast('Укажите дату переноса тура', true);
       const r = await act(
-        () => api('/admin/round/real-date', { comp, label: cur, ids: list.map(f => f.id), realDate: rDate }),
-        res => `Тур перенесён на ${fmtD(rDate)} (матчей: ${res.updated}, время сохранено)`
+        () => api('/admin/round/real-date', { comp, label: cur, ids: list.map(f => f.id), realDate: rDate, ...(markPostponed ? { postponed: true } : {}) }),
+        res => `Дата тура изменена на ${fmtD(rDate)} (матчей: ${res.updated}${markPostponed ? ', отмечен как перенос' : ''}, время сохранено)`
       );
       if (r) {
         S.st = await api('/state');
@@ -5834,6 +5852,16 @@ function paintMatch() {
         </div>
       </div>
 
+      <div style="background:#fffbeb;padding:9px 12px;border-radius:6px;border:1px solid #fde68a;margin-bottom:12px">
+        <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;cursor:pointer;user-select:none">
+          <input id="mtab_postponed" type="checkbox" ${f.postponed ? 'checked' : ''} style="margin-top:2px;width:auto">
+          <div>
+            <div style="font-weight:700;color:#92400e">📅 Отметить как перенос матча (фиксировать уже поданные составы)</div>
+            <div class="small" style="color:#b45309;margin-top:1px">Без этой галочки изменение даты или времени не блокирует редактирование состава.</div>
+          </div>
+        </label>
+      </div>
+
       <button class="btn" id="btn_save_mtab_schedule" style="background:#0d7b51;font-weight:700">💾 Сохранить дату и время для этого матча</button>
     </div>
 
@@ -5933,6 +5961,7 @@ function paintMatch() {
         const rt = $('#mtab_rt').value.trim();
         const stad = $('#mtab_stadium').value.trim();
         const neut = $('#mtab_neutral').checked;
+        const postp = !!$('#mtab_postponed')?.checked;
 
         if (!/^\d{4}-\d{2}-\d{2}$/.test(gd)) return toast('Некорректная дата игры (ГГГГ-ММ-ДД)');
         if (!/^\d{1,2}:\d{2}$/.test(gt)) return toast('Некорректное время игры (ЧЧ:ММ)');
@@ -5948,6 +5977,7 @@ function paintMatch() {
             realTime: rt,
             stadium: stad,
             neutralField: neut,
+            postponed: postp,
             force: true
           });
           f.gameDate = gd;
@@ -14919,9 +14949,10 @@ async function pgAdmin(app) {
     <div class="panel"><div class="row">${(S.st?.comps || []).filter(c => c.type !== 'abroad').map(c => `<button class="btn sm ${c.id === AF.comp ? '' : 'alt'}" data-c="${c.id}">${e(c.name)}</button>`).join('')}<select id="rsel" style="max-width:200px">${labels.map(l => `<option ${l === AF.round ? 'selected' : ''}>${e(l)}</option>`).join('')}</select>
     <button class="btn" id="runr">Запустить все матчи этого тура</button></div>
     ${list.length ? `<div class="row" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line);gap:8px;flex-wrap:wrap;align-items:center">
-      <span class="small"><b>Перенос всего тура (реальное время):</b></span>
+      <span class="small"><b>Сдвиг даты всего тура (реальное время):</b></span>
       <input type="date" id="round_real_date" value="${e((list.find(f => f.status !== 'done') || list[0])?.realDate || list[0]?.date || '')}" style="width:155px" title="Новая дата реального времени (МСК) для всех матчей тура">
-      <button class="btn alt sm" id="btn_move_round_date" title="Перенести весь тур на выбранную дату, оставив время каждого матча прежним">📅 Перенести весь тур</button>
+      <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;user-select:none;color:#92400e"><input type="checkbox" id="adm_round_mark_postponed" style="width:auto"><span>Отметить как перенос</span></label>
+      <button class="btn alt sm" id="btn_move_round_date" title="Изменить дату всего тура на выбранную, оставив время каждого матча прежним">📅 Применить к туру</button>
       <span class="small muted">время каждого матча сохранится</span>
     </div>
     <div class="row" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);gap:6px;flex-wrap:wrap;align-items:center">
@@ -15220,10 +15251,11 @@ async function pgAdmin(app) {
     if (btnMoveRoundDate) {
       btnMoveRoundDate.onclick = async () => {
         const rDate = ($('#round_real_date')?.value || '').trim();
+        const markPostponed = !!$('#adm_round_mark_postponed')?.checked;
         if (!/^\d{4}-\d{2}-\d{2}$/.test(rDate)) return toast('Укажите дату переноса тура', true);
         const r = await act(
-          () => api('/admin/round/real-date', { comp: AF.comp, label: AF.round, ids: list.map(f => f.id), realDate: rDate }),
-          res => `Тур перенесён на ${fmtD(rDate)} (матчей: ${res.updated}, время сохранено)`
+          () => api('/admin/round/real-date', { comp: AF.comp, label: AF.round, ids: list.map(f => f.id), realDate: rDate, ...(markPostponed ? { postponed: true } : {}) }),
+          res => `Дата тура изменена на ${fmtD(rDate)} (матчей: ${res.updated}${markPostponed ? ', отмечен как перенос' : ''}, время сохранено)`
         );
         if (r) {
           S.st = await api('/state');

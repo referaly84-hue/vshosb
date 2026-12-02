@@ -32003,15 +32003,16 @@ app.post("/api/admin/fixture", admin, (req, res) => {
     if (prevEffectiveRealTime && prevEffectiveRealTime.slice(0, 5) !== rTime.slice(0, 5)) realScheduleMoved = true;
     f.realTime = rTime;
   }
-  if (f.status !== "done" && (realScheduleMoved || gameDateChanged)) {
-    f.postponed = true;
-    f.postponedAt = Date.now();
-    if (!f.origRealDate) f.origRealDate = prevEffectiveRealDate;
-    if (!f.origRealTime) f.origRealTime = prevEffectiveRealTime;
-    if (!f.origGameDate) f.origGameDate = prevGameDate;
-  }
   if (req.body.postponed !== void 0) {
     f.postponed = !!req.body.postponed;
+    if (f.postponed && f.status !== "done") {
+      f.postponedAt = Date.now();
+      if (!f.origRealDate) f.origRealDate = prevEffectiveRealDate;
+      if (!f.origRealTime) f.origRealTime = prevEffectiveRealTime;
+      if (!f.origGameDate) f.origGameDate = prevGameDate;
+    } else if (!f.postponed) {
+      delete f.postponedAt;
+    }
   }
   if (typeof req.body.aiNote === "string") {
     f.aiNote = req.body.aiNote.trim().slice(0, 1500);
@@ -32218,6 +32219,8 @@ app.post("/api/admin/round/real-date", admin, (req, res) => {
       return fail(res, "\u0412 \u044D\u0442\u043E\u0442 \u0434\u0435\u043D\u044C (\u041C\u0421\u041A) \u043F\u0440\u043E\u0445\u043E\u0434\u0438\u0442 \u0421\u0443\u043F\u0435\u0440\u043A\u0443\u0431\u043E\u043A \u2014 \u043F\u0435\u0440\u0432\u044B\u0439 \u043C\u0430\u0442\u0447 \u0441\u0435\u0437\u043E\u043D\u0430.");
     }
   }
+  const hasExplicitPostponed = req.body?.postponed !== void 0;
+  const explicitPostponed = !!req.body?.postponed;
   let changed = 0;
   for (const f of editable) {
     const prevDate = f.realDate || f.date;
@@ -32225,10 +32228,14 @@ app.post("/api/admin/round/real-date", admin, (req, res) => {
     f.realDate = rDate;
     if (prevDate !== rDate) {
       changed++;
-      if (f.status !== "done") {
-        f.postponed = true;
+    }
+    if (hasExplicitPostponed && f.status !== "done") {
+      f.postponed = explicitPostponed;
+      if (f.postponed) {
         f.postponedAt = Date.now();
         if (!f.origRealDate) f.origRealDate = prevDate;
+      } else {
+        delete f.postponedAt;
       }
     }
     f.noAuto = false;
