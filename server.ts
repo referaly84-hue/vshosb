@@ -14539,7 +14539,7 @@ function evaluatePositionFit(playerOrPos: any, slotPos: string) {
   }
   return best;
 }
-function areExplicitSlotsCorrupted(explicitSlots: any, starterIds: string[], formation?: string): boolean {
+function areExplicitSlotsCorrupted(explicitSlots: any, starterIds: string[], formation?: string, posLookup?: Record<string, string>): boolean {
   const starters = Array.isArray(starterIds) ? starterIds : [];
   const n = starters.length;
   if (!n || !Array.isArray(explicitSlots) || explicitSlots.length !== n) return true;
@@ -14548,7 +14548,8 @@ function areExplicitSlotsCorrupted(explicitSlots: any, starterIds: string[], for
   const freq: Record<string, number> = {};
   let hasPrimaryGkStarter = false;
   for (const pid of starters) {
-    if (player(pid)?.pos === "ВР") {
+    const primPos = normPosCode(player(pid)?.pos || posLookup?.[pid] || "");
+    if (primPos === "ВР") {
       hasPrimaryGkStarter = true;
       break;
     }
@@ -14566,11 +14567,14 @@ function areExplicitSlotsCorrupted(explicitSlots: any, starterIds: string[], for
   const maxFreq = counts.length ? Math.max(...counts) : 0;
   const gkCount = freq["ВР"] || 0;
   if (n >= 5 && gkCount >= 2) return true;
-  if (n >= 6 && maxFreq >= Math.max(6, Math.ceil(n * 0.65))) return true;
-  if (n >= 6 && hasPrimaryGkStarter && gkCount === 0 && maxFreq >= 4) return true;
-  if (n >= 8 && Object.keys(freq).length <= 2) {
+  if (n >= 6) {
     const defSlots = formationSlots(formation || "4-3-3", n);
-    if (new Set(defSlots).size >= 3) return true;
+    const defFreq: Record<string, number> = {};
+    for (const s of defSlots) defFreq[s] = (defFreq[s] || 0) + 1;
+    const defMaxFreq = Math.max(0, ...Object.values(defFreq));
+    if (maxFreq >= Math.max(5, defMaxFreq + 2)) return true;
+    if (hasPrimaryGkStarter && gkCount === 0 && maxFreq >= 4) return true;
+    if (n >= 8 && Object.keys(freq).length <= 2 && new Set(defSlots).size >= 3) return true;
   }
   return false;
 }
@@ -14587,12 +14591,12 @@ function repairSavedLineupSlotsIfCorrupted(L: any): boolean {
   }
   return true;
 }
-function assignFormationSlots(formation: string, starterIds: string[], explicitSlots?: any) {
+function assignFormationSlots(formation: string, starterIds: string[], explicitSlots?: any, posLookup?: Record<string, string>) {
   const starters = (starterIds || []).slice(0, 11);
   if (!starters.length) return { entries: [] as any[], byPid: {} as Record<string, any> };
   const slots = formationSlots(formation, starters.length);
   const validSet = new Set(starters);
-  if (Array.isArray(explicitSlots) && explicitSlots.length === starters.length && !areExplicitSlotsCorrupted(explicitSlots, starters, formation)) {
+  if (Array.isArray(explicitSlots) && explicitSlots.length === starters.length && !areExplicitSlotsCorrupted(explicitSlots, starters, formation, posLookup)) {
     const seen = new Set<string>();
     const parsed: any[] = [];
     let ok = true;
@@ -14607,7 +14611,7 @@ function assignFormationSlots(formation: string, starterIds: string[], explicitS
       }
       seen.add(pid);
       const p = player(pid);
-      const nat = p?.pos || "ЦП";
+      const nat = p?.pos || posLookup?.[pid] || "ЦП";
       parsed.push({ slotIndex: i, slotPos, pid, naturalPos: nat, positions: playerPositions(p || nat), fit: evaluatePositionFit(p || nat, slotPos) });
     }
     if (ok && seen.size === starters.length) {
@@ -14620,7 +14624,7 @@ function assignFormationSlots(formation: string, starterIds: string[], explicitS
   const assign = new Array(n).fill(-1);
   const usedP = new Set<number>();
   const costs = Array.from({ length: n }, (_, si) =>
-    Array.from({ length: n }, (__, pi) => evaluatePositionFit(player(starters[pi]) || "ЦП", slots[si] || "ЦП").cost)
+    Array.from({ length: n }, (__, pi) => evaluatePositionFit(player(starters[pi]) || posLookup?.[starters[pi]] || "ЦП", slots[si] || "ЦП").cost)
   );
   // Greedy pass ordered by best minimum cost, then 2-opt swap refinement to global optimum
   const slotOrder = Array.from({ length: n }, (_, i) => i).sort((a, b) => Math.min(...costs[a]) - Math.min(...costs[b]));
@@ -14657,7 +14661,7 @@ function assignFormationSlots(formation: string, starterIds: string[], explicitS
     const pid = starters[assign[i]];
     const slotPos = slots[i] || "ЦП";
     const p = player(pid);
-    const nat = p?.pos || "ЦП";
+    const nat = p?.pos || posLookup?.[pid] || "ЦП";
     const entry = { slotIndex: i, slotPos, pid, naturalPos: nat, positions: playerPositions(p || nat), fit: evaluatePositionFit(p || nat, slotPos) };
     entries.push(entry);
     byPid[pid] = entry;
@@ -15870,7 +15874,7 @@ async function buildCtx(f) {
         }
       }
     }
-    const slotRes = assignFormationSlots(L.formation, L.starters, L.slots);
+    const slotRes = assignFormationSlots(L.formation, L.starters, L.slots, ctx.pos);
     if (slotRes.entries.length === L.starters.length) {
       L.starters = slotRes.entries.map((e) => e.pid);
       L.slots = slotRes.entries.map((e) => ({ slot: e.slotPos, pid: e.pid }));
@@ -21981,23 +21985,22 @@ async function maybeSendRoundAwardsToTg(finishedFixture: any) {
       (x.season || S()) === season && x.comp === comp && roundLabel(x) === rLabel
     );
     if (roundAllFx.length < 2) return;
-    if (!roundAllFx.every((x) => x.status === "done")) return;
+    if (!roundAllFx.every((x) => x.status === "done" || x.status === "cancelled")) return;
+    const doneFx = roundAllFx.filter((x) => x.status === "done");
+    if (!doneFx.length) return;
     db.settings.tgRoundAwardsSent ||= {};
     const sentKey = `${season}::${comp}::${rLabel}`;
     if (db.settings.tgRoundAwardsSent[sentKey]) return;
-    db.settings.tgRoundAwardsSent[sentKey] = new Date().toISOString();
-    save();
-    await ensureMatches(roundAllFx.map((x) => x.id));
+    if (!getTgToken() || !getTgChat()) return;
+    await ensureMatches(doneFx.map((x) => x.id));
     const matchesMap: Record<string, any> = {};
-    for (const fxItem of roundAllFx) {
+    for (const fxItem of doneFx) {
       const mo = getMatch(fxItem.id);
       if (mo) matchesMap[fxItem.id] = mo;
     }
     const teamsMap = Object.fromEntries((db.teams || []).map((t) => [t.id, pubTeam(t)]));
-    const awards = buildTeamOfRound(rLabel, comp, roundAllFx, matchesMap, teamsMap);
+    const awards = buildTeamOfRound(rLabel, comp, doneFx, matchesMap, teamsMap);
     if (!awards || (!awards.starters?.length && !awards.bestPlayer && !awards.coachOfRound)) {
-      delete db.settings.tgRoundAwardsSent[sentKey];
-      save();
       return;
     }
     const lines: string[] = [
@@ -22024,6 +22027,8 @@ async function maybeSendRoundAwardsToTg(finishedFixture: any) {
       lines.push(`🌐 Все награды: ${esc(db.settings.siteUrl)}/#/awards`);
     }
     tg(lines.join("\n"));
+    db.settings.tgRoundAwardsSent[sentKey] = new Date().toISOString();
+    save();
   } catch (err: any) {
     console.warn("[Telegram Round Awards]:", err?.message || err);
   }
@@ -24854,10 +24859,15 @@ app.get("/api/match/:id", async (req, res) => {
           const sideAiGen = Boolean(L.aiGenerated || (!db.lineups?.[lineupKey(f, tid, s)] && !sideOwned));
           const canSeeTactics = canManageClubId(req.me, tid) || (sideAiGen && !sideOwned && (f.status === "live" || f.status === "done"));
           const fmStr = L.formation || "4-3-3";
-          const slotRes = assignFormationSlots(fmStr, L.starters || [], L.slots);
+          const slotRes = assignFormationSlots(fmStr, L.starters || [], L.slots, m.ctx.pos);
           const orderedIds = slotRes.entries.length === (L.starters || []).length
             ? slotRes.entries.map((e) => e.pid)
             : (L.starters || []);
+          const savedCtxSlots = orderedIds.map((pid) => ({ pid, slot: m.ctx.slotPos?.[pid] }));
+          const useCtxSlotPos =
+            orderedIds.length > 0 &&
+            orderedIds.every((pid) => Boolean(m.ctx.slotPos?.[pid])) &&
+            !areExplicitSlotsCorrupted(savedCtxSlots, orderedIds, fmStr, m.ctx.pos);
           out.lineups[s] = {
             name: m.ctx.sides?.[s]?.name || (s === "home" ? HName : AName),
             logo: m.ctx.sides?.[s]?.logo || teamLogo(tid),
@@ -24883,13 +24893,17 @@ app.get("/api/match/:id", async (req, res) => {
               const fit = slotRes.byPid[id];
               const pObj = player(id);
               const primPos = m.ctx.pos?.[id] || pObj?.pos || "";
+              const resolvedSlotPos = (useCtxSlotPos ? m.ctx.slotPos?.[id] : void 0) || fit?.slotPos || void 0;
+              const resolvedFitSeverity = useCtxSlotPos
+                ? (m.ctx.slotFit?.[id]?.severity || fit?.fit?.severity || void 0)
+                : (fit?.fit?.severity || void 0);
               return {
                 id,
                 name: m.ctx.names?.[id] || pObj?.name || "Игрок",
                 pos: primPos,
                 altPositions: normalizeAltPositions(pObj?.altPositions, primPos),
-                slotPos: m.ctx.slotPos?.[id] || fit?.slotPos || void 0,
-                fitSeverity: m.ctx.slotFit?.[id]?.severity || fit?.fit?.severity || void 0,
+                slotPos: resolvedSlotPos,
+                fitSeverity: resolvedFitSeverity,
                 loan: m.ctx.loan?.[id] || void 0
               };
             }),

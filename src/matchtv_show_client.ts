@@ -698,7 +698,14 @@ function renderPortraitHtml(
 }
 
 function slotDisplayLabel(ep: any): string {
-  return String(ep?.showBrand || (ep?.slotType === "daytime" ? "Дневной разбор" : "Ночной разбор"));
+  return String(
+    ep?.showBrand ||
+      (ep?.slotType === "night_forecast"
+        ? "Ночной прогноз"
+        : ep?.slotType === "daytime"
+          ? "Дневной разбор"
+          : "Ночной разбор")
+  );
 }
 
 function expertRoleHint(ex: any): string {
@@ -777,7 +784,7 @@ async function renderMatchTvPage(appEl: HTMLElement) {
   let actFilter: number | "all" = "all";
   let speakerFilter = "";
   let selectedRoundKey = data?.episode?.focusedRound?.roundKey || data?.availablePlayedRounds?.[0]?.roundKey || "";
-  let selectedSlotType: "midnight" | "daytime" =
+  let selectedSlotType: "midnight" | "daytime" | "night_forecast" =
     data?.doubleRoundInfo?.isDoubleRoundDay && data?.scheduleConfig?.secondSlotMode !== "disabled" ? "daytime" : "midnight";
   let adminOpen = false;
   let genErrorMsg = "";
@@ -831,7 +838,7 @@ async function renderMatchTvPage(appEl: HTMLElement) {
   };
 
   const renderHubView = () => {
-    const archiveMeta: any[] = (Array.isArray(data?.archiveMeta) ? data.archiveMeta : []).slice(0, 3);
+    const archiveMeta: any[] = (Array.isArray(data?.archiveMeta) ? data.archiveMeta : []).slice(0, 6);
     const expertsCatalog: any[] = Array.isArray(data?.expertsCatalog) ? data.expertsCatalog : [];
     const leaderboard: any[] = Array.isArray(data?.expertLeaderboard) ? data.expertLeaderboard : [];
     const statsById = new Map<string, any>(leaderboard.map((r: any) => [r.expertId, r]));
@@ -839,6 +846,10 @@ async function renderMatchTvPage(appEl: HTMLElement) {
     const catalogById = getCatalogMap();
     const sc = data?.scheduleConfig || { secondSlotMode: "disabled" };
     const doubleInfo = data?.doubleRoundInfo || { isDoubleRoundDay: false };
+    const programsObj = data?.programs || {};
+    const activeProgList = ["midnight", "night_forecast", "daytime"]
+      .map((pid) => programsObj[pid])
+      .filter((p: any) => p && p.enabled && p.triggerMode !== "disabled");
 
     if (availableRounds.length && !availableRounds.some((r) => r.roundKey === selectedRoundKey)) {
       selectedRoundKey = availableRounds[0].roundKey;
@@ -848,9 +859,10 @@ async function renderMatchTvPage(appEl: HTMLElement) {
       <div class="tv-page">
         <header class="tv-hub-head">
           <div>
-            <h1 class="tv-hub-title">Ночной разбор</h1>
+            <h1 class="tv-hub-title">Студия «ТВ»</h1>
             <p class="tv-hub-sub">
-              Три последних выпуска с разбором сыгранных туров РПЛ, Кубка России (Путь РПЛ), Суперкубка и матчей сборной, судейских решений и прогнозами. Нажмите на любой выпуск, чтобы открыть полный текст.
+              Аналитические программы «Ночной разбор», предматчевый «Ночной прогноз» и дополнительные выпуски: разбор туров РПЛ, Кубка России (Путь РПЛ), Суперкубка и матчей сборной, судейские оценки и точные прогнозы экспертов. Нажмите на любой выпуск, чтобы открыть полный текст.
+              ${activeProgList.length ? `<br><span style="color:var(--deep);font-weight:600">Расписание (МСК): ${e(activeProgList.map((p: any) => `${p.title} — ${p.scheduleTime}`).join(" · "))}</span>` : ""}
               ${sc.secondSlotMode !== "disabled" && doubleInfo.isDoubleRoundDay ? " Сегодня игровой день с 2 турами." : ""}
             </p>
           </div>
@@ -864,7 +876,7 @@ async function renderMatchTvPage(appEl: HTMLElement) {
 
         ${isAdmin && adminOpen ? `
           <div class="tv-detail-card">
-            <h3 style="margin:0 0 10px">Выпустить новый обзор «ТВ» (ИИ)</h3>
+            <h3 style="margin:0 0 10px">Выпустить новую программу «ТВ» (ИИ)</h3>
             <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
               <select id="tv_quick_round" style="width:auto;min-width:240px">
                 ${availableRounds.length
@@ -872,8 +884,9 @@ async function renderMatchTvPage(appEl: HTMLElement) {
                   : `<option value="">Нет сыгранных туров</option>`}
               </select>
               <select id="tv_quick_slot" style="width:auto">
-                <option value="midnight" ${selectedSlotType === "midnight" ? "selected" : ""}>Основной выпуск (Ночной разбор)</option>
-                <option value="daytime" ${selectedSlotType === "daytime" ? "selected" : ""}>Второй выпуск (Дневной разбор)</option>
+                <option value="midnight" ${selectedSlotType === "midnight" ? "selected" : ""}>${e(programsObj.midnight?.title || "Ночной разбор")} (итоги тура)</option>
+                <option value="night_forecast" ${selectedSlotType === "night_forecast" ? "selected" : ""}>${e(programsObj.night_forecast?.title || "Ночной прогноз")} (предматчевые прогнозы)</option>
+                <option value="daytime" ${selectedSlotType === "daytime" ? "selected" : ""}>${e(programsObj.daytime?.title || "Дневной разбор")} (второй слот)</option>
               </select>
               <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:13px;width:auto">
                 <input type="checkbox" id="tv_quick_tg" style="width:auto" checked> Отправить в Telegram «ТВ»
@@ -885,7 +898,7 @@ async function renderMatchTvPage(appEl: HTMLElement) {
         ` : ""}
 
         <section>
-          <h2 class="tv-section-heading">Последние 3 выпуска</h2>
+          <h2 class="tv-section-heading">Последние выпуски</h2>
           ${archiveMeta.length ? `
             <div class="tv-episodes-grid">
               ${archiveMeta.map((ep: any, idx: number) => {
@@ -993,12 +1006,14 @@ async function renderMatchTvPage(appEl: HTMLElement) {
 
   const renderReportView = () => {
     const ep = openedEp;
-    const archiveMeta: any[] = (Array.isArray(data?.archiveMeta) ? data.archiveMeta : []).slice(0, 3);
+    const archiveMeta: any[] = (Array.isArray(data?.archiveMeta) ? data.archiveMeta : []).slice(0, 6);
     const catalogById = getCatalogMap();
     const epBrand = slotDisplayLabel(ep);
     const th = ep.theme || {};
     const focusedRound = ep.focusedRound || null;
-    const roundTitle = focusedRound?.displayTitle || ep.snapshotMeta?.focusedRoundTitle || "Сыгранный тур";
+    const roundTitle = ep.slotType === "night_forecast"
+      ? (ep.upcomingRoundTitle || "Ближайший тур")
+      : (focusedRound?.displayTitle || ep.snapshotMeta?.focusedRoundTitle || "Сыгранный тур");
 
     const castList: any[] = (ep.cast || []).map((c: any) => {
       const cat = catalogById.get(c.id);
@@ -1098,18 +1113,9 @@ async function renderMatchTvPage(appEl: HTMLElement) {
           <div class="tv-chapter-tabs">
             <button type="button" class="tv-ch-btn ${actFilter === "all" ? "on" : ""}" data-act="all">Весь выпуск</button>
             ${(ep.acts || []).map((a: any) => {
-              const shortLabel =
-                a.actIndex === 0
-                  ? "1. Приветствие и обзор"
-                  : a.actIndex === 1
-                    ? "2. Матчи тура"
-                    : a.actIndex === 2
-                      ? "3. Судейство (Лапочкин)"
-                      : a.actIndex === 3
-                        ? "4. Интервью и состояние"
-                        : a.actIndex === 4
-                          ? "5. Таблицы и расклады"
-                          : "6. Прогнозы";
+              const rawTitle = String(a.title || `Раздел ${a.actIndex + 1}`).trim();
+              const shortTitle = rawTitle.length > 28 ? `${rawTitle.slice(0, 27).trimEnd()}…` : rawTitle;
+              const shortLabel = `${a.actIndex + 1}. ${shortTitle}`;
               return `<button type="button" class="tv-ch-btn ${actFilter === a.actIndex ? "on" : ""}" data-act="${a.actIndex}">${e(shortLabel)}</button>`;
             }).join("")}
             ${speakerFilter ? `<button type="button" class="tv-ch-btn on" id="tv_clear_sp">Сбросить фильтр спикера ✕</button>` : ""}
@@ -1381,8 +1387,9 @@ async function renderMatchTvPage(appEl: HTMLElement) {
     if (quickGen) {
       quickGen.onclick = async () => {
         const rk = (document.getElementById("tv_quick_round") as HTMLSelectElement | null)?.value || selectedRoundKey;
-        const st: "midnight" | "daytime" =
-          ((document.getElementById("tv_quick_slot") as HTMLSelectElement | null)?.value as any) === "daytime" ? "daytime" : "midnight";
+        const rawSlot = (document.getElementById("tv_quick_slot") as HTMLSelectElement | null)?.value || "midnight";
+        const st: "midnight" | "daytime" | "night_forecast" =
+          rawSlot === "daytime" ? "daytime" : rawSlot === "night_forecast" ? "night_forecast" : "midnight";
         const pubTg = Boolean((document.getElementById("tv_quick_tg") as HTMLInputElement | null)?.checked);
         selectedRoundKey = rk;
         selectedSlotType = st;
@@ -1395,7 +1402,7 @@ async function renderMatchTvPage(appEl: HTMLElement) {
             useAi: true,
             airLive: true,
             slotType: st,
-            roundKey: rk || undefined,
+            roundKey: st === "night_forecast" ? undefined : (rk || undefined),
             publishTelegram: pubTg,
           });
           toast(res?.message || "Выпуск «ТВ» сформирован!");
@@ -1435,47 +1442,130 @@ async function renderAdminTvTab(ab: HTMLElement, _ov: any, _re: () => void) {
   const drawAdmin = () => {
     if (!ab.isConnected) return;
     const sc = data?.scheduleConfig || { secondSlotMode: "disabled", secondSlotTime: "18:00", posterLeadMinutes: 4 };
+    const programsObj = data?.programs || {
+      midnight: { id: "midnight", enabled: true, title: "Ночной разбор", triggerMode: "daily_time", scheduleTime: "00:01", posterLeadMinutes: 4, publishTelegram: true, aiNote: "" },
+      night_forecast: { id: "night_forecast", enabled: true, title: "Ночной прогноз", triggerMode: "daily_time", scheduleTime: "23:30", posterLeadMinutes: 4, publishTelegram: true, aiNote: "" },
+      daytime: { id: "daytime", enabled: sc.secondSlotMode !== "disabled", title: "Дневной разбор", triggerMode: sc.secondSlotMode || "disabled", scheduleTime: sc.secondSlotTime || "18:00", posterLeadMinutes: sc.posterLeadMinutes || 4, publishTelegram: true, aiNote: "" },
+    };
+    const lastDates = data?.lastProgramDates || {};
+    const programMetaDefs: Array<{ id: "midnight" | "night_forecast" | "daytime"; roleDesc: string; modes: Array<{ val: string; label: string }> }> = [
+      {
+        id: "midnight",
+        roleDesc: "Основной ночной разбор сыгранных матчей тура, судейства с Лапочкиным, таблиц и прогнозов",
+        modes: [
+          { val: "daily_time", label: "Ежедневно по времени МСК" },
+          { val: "disabled", label: "Отключено" },
+        ],
+      },
+      {
+        id: "night_forecast",
+        roleDesc: "Отдельная предматчевая программа: глубокий разбор предстоящих игр, схем, интриги и прогнозы экспертов",
+        modes: [
+          { val: "daily_time", label: "Ежедневно по времени МСК (если есть ближайшие матчи)" },
+          { val: "disabled", label: "Отключено" },
+        ],
+      },
+      {
+        id: "daytime",
+        roleDesc: "Дополнительный дневной/вечерний разбор тура (при 2 турах в день или по фиксированному времени)",
+        modes: [
+          { val: "auto_on_round_or_time", label: "Авто при 2 турах в день (после 1-го тура или по времени)" },
+          { val: "fixed_time", label: "Ежедневно строго по указанному времени МСК" },
+          { val: "disabled", label: "Отключено" },
+        ],
+      },
+    ];
     const doubleInfo = data?.doubleRoundInfo || { isDoubleRoundDay: false };
     const expertsCatalog: any[] = Array.isArray(data?.expertsCatalog) ? data.expertsCatalog : [];
     const leaderboard: any[] = Array.isArray(data?.expertLeaderboard) ? data.expertLeaderboard : [];
     const statsById = new Map<string, any>(leaderboard.map((r: any) => [r.expertId, r]));
     const availableRounds: any[] = Array.isArray(data?.availablePlayedRounds) ? data.availablePlayedRounds : [];
-    const archiveMeta: any[] = (Array.isArray(data?.archiveMeta) ? data.archiveMeta : []).slice(0, 3);
+    const archiveMeta: any[] = (Array.isArray(data?.archiveMeta) ? data.archiveMeta : []).slice(0, 6);
     const defaultRoundKey = availableRounds[0]?.roundKey || "";
 
     ab.innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <div class="row sp" style="gap:10px;flex-wrap:wrap;margin-bottom:10px">
           <div>
-            <h2 style="margin:0">📺 Студия «ТВ» — расписание и выпуски</h2>
+            <h2 style="margin:0">📺 Студия «ТВ» — программы, расписание и выпуски</h2>
             <div class="small muted" style="margin-top:3px">
-              Хранятся <b>3 последних выпуска</b>. На странице «ТВ» сначала показываются эти 3 выпуска и эксперты, а сам текст открывается по нажатию.
+              Каждую программу можно настраивать отдельно: время афиши (МСК), задержку перед эфиром, автоотправку в Telegram и индивидуальную заметку к промпту ИИ.
+              ${doubleInfo.isDoubleRoundDay ? `<b style="color:#b45309"> Сегодня двойной игровой день.</b>` : ""}
             </div>
           </div>
           <a class="btn sm alt" href="#/tv" style="text-decoration:none">Открыть страницу «ТВ»</a>
         </div>
 
-        <div style="padding:12px 14px;background:var(--soft);border:1px solid var(--line);border-radius:10px;margin-bottom:12px">
-          <div style="font-weight:700;font-size:13.5px;color:var(--deep);margin-bottom:8px">
-            Настройка выпусков при 2 турах в день
-            ${doubleInfo.isDoubleRoundDay ? `<span style="color:#b45309;font-weight:600"> · сегодня двойной игровой день</span>` : ""}
-          </div>
-          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
-            <select id="adm_tv_sched_mode" style="width:auto;min-width:250px">
-              <option value="auto_on_round_or_time" ${sc.secondSlotMode === "auto_on_round_or_time" ? "selected" : ""}>Авто: после 1-го тура или в указанное время</option>
-              <option value="fixed_time" ${sc.secondSlotMode === "fixed_time" ? "selected" : ""}>Строго по указанному времени МСК</option>
-              <option value="disabled" ${sc.secondSlotMode === "disabled" ? "selected" : ""}>Отключено (только 1 выпуск в день)</option>
-            </select>
-            <label style="display:inline-flex;align-items:center;gap:6px;margin:0;width:auto;font-size:13px">
-              Время 2-го выпуска (МСК):
-              <input type="time" id="adm_tv_sched_time" value="${e(sc.secondSlotTime || "18:00")}" style="width:auto" ${sc.secondSlotMode === "disabled" ? "disabled" : ""} />
-            </label>
-            <button type="button" class="btn sm" id="adm_tv_save_sched">Сохранить расписание</button>
-          </div>
+        <div style="display:flex;flex-direction:column;gap:12px;margin-bottom:14px">
+          ${programMetaDefs.map((pm) => {
+            const cfg = programsObj[pm.id] || {};
+            const ld = lastDates[pm.id] || {};
+            const isOn = cfg.enabled !== false && cfg.triggerMode !== "disabled";
+            return `
+              <div data-prog-card="${pm.id}" style="padding:12px 14px;background:var(--soft);border:1px solid var(--line);border-radius:10px">
+                <div class="row sp" style="gap:8px;flex-wrap:wrap;margin-bottom:6px">
+                  <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+                    <span class="tag sm" style="background:${isOn ? "#dcfce7" : "#f1f5f9"};color:${isOn ? "#166534" : "#475569"};border-color:${isOn ? "#bbf7d0" : "#cbd5e1"}">
+                      ${isOn ? "Активна" : "Отключена"}
+                    </span>
+                    <b style="font-size:14.5px;color:var(--deep)">${e(cfg.title || pm.id)}</b>
+                    <span class="small muted">(${pm.id === "night_forecast" ? "Предматчевый прогноз" : pm.id === "daytime" ? "Доп. слот" : "Основной эфир"})</span>
+                  </div>
+                  <div class="small muted">
+                    ${ld.posterDate ? `Последняя афиша: <b>${e(ld.posterDate)}</b>` : "Ещё не выходила по расписанию"}
+                    ${ld.airDate ? ` · Эфир: <b>${e(ld.airDate)}</b>` : ""}
+                  </div>
+                </div>
+                <div class="small muted" style="margin-bottom:10px">${e(pm.roleDesc)}</div>
+
+                <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
+                  <label style="display:inline-flex;align-items:center;gap:6px;margin:0;width:auto;font-size:12.5px;padding-bottom:6px">
+                    <input type="checkbox" data-prog-enabled="${pm.id}" style="width:auto" ${isOn ? "checked" : ""}> Включена
+                  </label>
+                  <label style="display:flex;flex-direction:column;gap:4px;margin:0;min-width:170px;flex:1;font-size:12px">
+                    Название в эфире и Telegram
+                    <input type="text" data-prog-title="${pm.id}" value="${e(cfg.title || "")}" maxlength="60" />
+                  </label>
+                  <label style="display:flex;flex-direction:column;gap:4px;margin:0;min-width:220px;flex:1;font-size:12px">
+                    Режим запуска
+                    <select data-prog-mode="${pm.id}">
+                      ${pm.modes.map((m) => `<option value="${m.val}" ${cfg.triggerMode === m.val ? "selected" : ""}>${e(m.label)}</option>`).join("")}
+                    </select>
+                  </label>
+                  <label style="display:flex;flex-direction:column;gap:4px;margin:0;width:120px;font-size:12px">
+                    Афиша (МСК)
+                    <input type="time" data-prog-time="${pm.id}" value="${e(cfg.scheduleTime || "00:01")}" />
+                  </label>
+                  <label style="display:flex;flex-direction:column;gap:4px;margin:0;width:120px;font-size:12px">
+                    Эфир через, мин
+                    <input type="number" min="1" max="30" data-prog-lead="${pm.id}" value="${Number(cfg.posterLeadMinutes || 4)}" />
+                  </label>
+                </div>
+
+                <div style="margin-bottom:8px">
+                  <label style="display:flex;flex-direction:column;gap:4px;margin:0;font-size:12px">
+                    Пометка / добавление к промпту ИИ для программы «${e(cfg.title || pm.id)}»
+                    <textarea data-prog-ainote="${pm.id}" rows="2" placeholder="Например: акцентировать внимание на молодых игроках, дерби, или задать особый тон дискуссии…">${e(cfg.aiNote || "")}</textarea>
+                  </label>
+                </div>
+
+                <div class="row sp" style="gap:8px;flex-wrap:wrap;align-items:center">
+                  <label style="display:inline-flex;align-items:center;gap:6px;margin:0;width:auto;font-size:12.5px">
+                    <input type="checkbox" data-prog-tg="${pm.id}" style="width:auto" ${cfg.publishTelegram !== false ? "checked" : ""}> Публиковать афишу и эфир в Telegram «ТВ»
+                  </label>
+                  <div class="row" style="gap:6px;flex-wrap:wrap">
+                    <button type="button" class="btn sm" data-save-tv-prog="${pm.id}">💾 Сохранить</button>
+                    <button type="button" class="btn sm alt" data-reset-tv-prog="${pm.id}">↺ По умолчанию</button>
+                    <button type="button" class="btn sm red" data-run-tv-prog="${pm.id}">▶ Выпустить сейчас</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join("")}
         </div>
 
         <div style="padding:12px 14px;background:var(--soft);border:1px solid var(--line);border-radius:10px">
-          <div style="font-weight:700;font-size:13.5px;color:var(--deep);margin-bottom:8px">Сгенерировать новый выпуск (ИИ)</div>
+          <div style="font-weight:700;font-size:13.5px;color:var(--deep);margin-bottom:8px">Быстрая ручная генерация выпуска (ИИ)</div>
           <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
             <select id="adm_tv_round" style="width:auto;min-width:240px">
               ${availableRounds.length
@@ -1483,8 +1573,9 @@ async function renderAdminTvTab(ab: HTMLElement, _ov: any, _re: () => void) {
                 : `<option value="">Нет сыгранных туров</option>`}
             </select>
             <select id="adm_tv_slot" style="width:auto">
-              <option value="midnight">Основной выпуск (Ночной разбор)</option>
-              <option value="daytime" ${doubleInfo.isDoubleRoundDay ? "selected" : ""}>Второй выпуск дня (Дневной разбор)</option>
+              <option value="midnight">${e(programsObj.midnight?.title || "Ночной разбор")}</option>
+              <option value="night_forecast">${e(programsObj.night_forecast?.title || "Ночной прогноз")} (предматчевые прогнозы)</option>
+              <option value="daytime" ${doubleInfo.isDoubleRoundDay ? "selected" : ""}>${e(programsObj.daytime?.title || "Дневной разбор")}</option>
             </select>
             <label style="display:inline-flex;align-items:center;gap:6px;margin:0;width:auto;font-size:12.5px">
               <input type="checkbox" id="adm_tv_tg" style="width:auto" checked> Отправить в Telegram «ТВ»
@@ -1496,7 +1587,7 @@ async function renderAdminTvTab(ab: HTMLElement, _ov: any, _re: () => void) {
 
         ${archiveMeta.length ? `
           <div style="margin-top:14px">
-            <div style="font-weight:700;font-size:13.5px;color:var(--deep);margin-bottom:8px">Последние сохранённые выпуски (макс. 3)</div>
+            <div style="font-weight:700;font-size:13.5px;color:var(--deep);margin-bottom:8px">Последние сохранённые выпуски (макс. 6)</div>
             ${archiveMeta.map((ep: any) => `
               <div class="row sp" style="padding:8px 0;border-bottom:1px solid var(--line);gap:10px">
                 <div>
@@ -1776,38 +1867,92 @@ async function renderAdminTvTab(ab: HTMLElement, _ov: any, _re: () => void) {
       };
     });
 
-    const modeEl = document.getElementById("adm_tv_sched_mode") as HTMLSelectElement | null;
-    const timeEl = document.getElementById("adm_tv_sched_time") as HTMLInputElement | null;
-    if (modeEl && timeEl) {
-      modeEl.onchange = () => {
-        timeEl.disabled = modeEl.value === "disabled";
-      };
-    }
-
-    const saveBtn = document.getElementById("adm_tv_save_sched") as HTMLButtonElement | null;
-    if (saveBtn) {
-      saveBtn.onclick = async () => {
-        const secondSlotMode = modeEl?.value || "disabled";
-        const secondSlotTime = timeEl?.value || "18:00";
-        saveBtn.disabled = true;
+    ab.querySelectorAll<HTMLButtonElement>("[data-save-tv-prog]").forEach((btn) => {
+      btn.onclick = async () => {
+        const pid = btn.dataset.saveTvProg as "midnight" | "daytime" | "night_forecast";
+        const enEl = ab.querySelector<HTMLInputElement>(`[data-prog-enabled="${pid}"]`);
+        const titleEl = ab.querySelector<HTMLInputElement>(`[data-prog-title="${pid}"]`);
+        const modeEl = ab.querySelector<HTMLSelectElement>(`[data-prog-mode="${pid}"]`);
+        const timeEl = ab.querySelector<HTMLInputElement>(`[data-prog-time="${pid}"]`);
+        const leadEl = ab.querySelector<HTMLInputElement>(`[data-prog-lead="${pid}"]`);
+        const tgEl = ab.querySelector<HTMLInputElement>(`[data-prog-tg="${pid}"]`);
+        const noteEl = ab.querySelector<HTMLTextAreaElement>(`[data-prog-ainote="${pid}"]`);
+        btn.disabled = true;
         try {
-          const res = await api("/admin/tv/schedule", { secondSlotMode, secondSlotTime });
-          toast(res?.message || "Настройки расписания «ТВ» сохранены!");
+          const res = await api("/admin/tv/programs", {
+            id: pid,
+            enabled: Boolean(enEl?.checked),
+            title: titleEl?.value.trim() || "",
+            triggerMode: modeEl?.value || undefined,
+            scheduleTime: timeEl?.value || undefined,
+            posterLeadMinutes: Number(leadEl?.value || 4),
+            publishTelegram: Boolean(tgEl?.checked),
+            aiNote: noteEl?.value || "",
+          });
+          toast(res?.message || "Настройки программы сохранены!");
           data = await api("/tv/current");
           drawAdmin();
         } catch (err: any) {
-          toast(err?.message || "Ошибка сохранения настроек", true);
-          saveBtn.disabled = false;
+          toast(err?.message || "Ошибка сохранения настроек программы", true);
+          btn.disabled = false;
         }
       };
-    }
+    });
+
+    ab.querySelectorAll<HTMLButtonElement>("[data-reset-tv-prog]").forEach((btn) => {
+      btn.onclick = async () => {
+        const pid = btn.dataset.resetTvProg as "midnight" | "daytime" | "night_forecast";
+        btn.disabled = true;
+        try {
+          const res = await api("/admin/tv/programs", { id: pid, reset: true });
+          toast(res?.message || "Настройки сброшены по умолчанию");
+          data = await api("/tv/current");
+          drawAdmin();
+        } catch (err: any) {
+          toast(err?.message || "Ошибка сброса", true);
+          btn.disabled = false;
+        }
+      };
+    });
+
+    ab.querySelectorAll<HTMLButtonElement>("[data-run-tv-prog]").forEach((btn) => {
+      btn.onclick = async () => {
+        const pid = btn.dataset.runTvProg as "midnight" | "daytime" | "night_forecast";
+        const rk = (document.getElementById("adm_tv_round") as HTMLSelectElement | null)?.value || "";
+        const timeEl = ab.querySelector<HTMLInputElement>(`[data-prog-time="${pid}"]`);
+        const tgEl = ab.querySelector<HTMLInputElement>(`[data-prog-tg="${pid}"]`);
+        btn.disabled = true;
+        btn.textContent = "ИИ готовит…";
+        genErrorMsg = "";
+        try {
+          const res = await api("/admin/tv/generate", {
+            mode: "launch",
+            useAi: true,
+            airLive: true,
+            slotType: pid,
+            posterTime: timeEl?.value || undefined,
+            roundKey: pid === "night_forecast" ? undefined : (rk || undefined),
+            publishTelegram: tgEl ? Boolean(tgEl.checked) : true,
+          });
+          toast(res?.message || "Выпуск программы сформирован!");
+          data = await api("/tv/current");
+          drawAdmin();
+        } catch (err: any) {
+          genErrorMsg = err?.message || "Ошибка генерации выпуска";
+          toast(genErrorMsg, true);
+          drawAdmin();
+        }
+      };
+    });
 
     const genBtn = document.getElementById("adm_tv_gen") as HTMLButtonElement | null;
     if (genBtn) {
       genBtn.onclick = async () => {
         const rk = (document.getElementById("adm_tv_round") as HTMLSelectElement | null)?.value || "";
-        const st = ((document.getElementById("adm_tv_slot") as HTMLSelectElement | null)?.value === "daytime" ? "daytime" : "midnight") as "midnight" | "daytime";
+        const rawSlot = (document.getElementById("adm_tv_slot") as HTMLSelectElement | null)?.value || "midnight";
+        const st = (rawSlot === "daytime" ? "daytime" : rawSlot === "night_forecast" ? "night_forecast" : "midnight") as "midnight" | "daytime" | "night_forecast";
         const pubTg = Boolean((document.getElementById("adm_tv_tg") as HTMLInputElement | null)?.checked);
+        const slotTimeVal = ab.querySelector<HTMLInputElement>(`[data-prog-time="${st}"]`)?.value;
         genErrorMsg = "";
         genBtn.disabled = true;
         genBtn.textContent = "ИИ генерирует…";
@@ -1817,8 +1962,8 @@ async function renderAdminTvTab(ab: HTMLElement, _ov: any, _re: () => void) {
             useAi: true,
             airLive: true,
             slotType: st,
-            posterTime: st === "daytime" ? (timeEl?.value || undefined) : undefined,
-            roundKey: rk || undefined,
+            posterTime: st === "daytime" || st === "night_forecast" ? (slotTimeVal || undefined) : undefined,
+            roundKey: st === "night_forecast" ? undefined : (rk || undefined),
             publishTelegram: pubTg,
           });
           toast(res?.message || "Новый выпуск «ТВ» сформирован!");

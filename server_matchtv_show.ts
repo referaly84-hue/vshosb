@@ -117,6 +117,19 @@ export interface MatchTvPlayedRoundMeta {
   }>;
 }
 
+export type MatchTvProgramId = "midnight" | "daytime" | "night_forecast";
+
+export interface MatchTvProgramConfig {
+  id: MatchTvProgramId;
+  enabled: boolean;
+  title: string;
+  triggerMode: "daily_time" | "auto_on_round_or_time" | "fixed_time" | "disabled";
+  scheduleTime: string; // HH:MM MSK
+  posterLeadMinutes: number;
+  publishTelegram: boolean;
+  aiNote: string;
+}
+
 export interface MatchTvScheduleConfig {
   secondSlotMode: "auto_on_round_or_time" | "fixed_time" | "disabled";
   secondSlotTime: string; // HH:MM MSK
@@ -129,7 +142,7 @@ export interface MatchTvEpisode {
   dateStr: string;
   dateLabelRu: string;
   season: string;
-  slotType?: "midnight" | "daytime";
+  slotType?: MatchTvProgramId;
   showBrand?: string;
   posterTimeLabel?: string;
   plannedAirAt?: number;
@@ -351,7 +364,7 @@ export const MATCHTV_EXPERTS: MatchTvExpertProfile[] = [
 
 const EXPERT_MAP = new Map(MATCHTV_EXPERTS.map((x) => [x.id, x]));
 
-const MAX_STORED_EPISODES = 3;
+const MAX_STORED_EPISODES = 6;
 const TARGET_REPLICAS_MIN = 325;
 const TARGET_REPLICAS_MAX = 350;
 const TARGET_REPLICAS_IDEAL = 338;
@@ -364,6 +377,52 @@ const ACT_DEFS = [
   { actIndex: 4, title: "Таблицы, расклады команд, бомбардиры и сборная", subtitle: "Турнирные расклады в РПЛ и Кубке России (Путь РПЛ), шансы претендентов, снайперы, рынок и сборная" },
   { actIndex: 5, title: "Превью следующего тура и прогнозы экспертов", subtitle: "Ожидания от ближайших игр, разбор турнирных сценариев, споры и точные счёта" },
 ];
+
+const NIGHT_FORECAST_ACT_DEFS = [
+  { actIndex: 0, title: "Открытие «Ночного прогноза» и повестка ближайшего тура", subtitle: "Знакомство со студией, главные вывески предстоящих матчей, итоги прошлых прогнозов и турнирная интрига" },
+  { actIndex: 1, title: "Тактические дуэли, тренеры и лидеры предстоящих пар", subtitle: "Детальный разбор каждой предстоящей игры: схемы, сильные стороны, слабые зоны и ключевые игроки" },
+  { actIndex: 2, title: "Фактор арбитража, жёсткости и риска карточек с Сергеем Лапочкиным", subtitle: "Разбор ожидаемой планки единоборств, стандартов, риска пенальти и психологического давления в парах" },
+  { actIndex: 3, title: "Короткий срез готовности штабов и лидеров перед стартом", subtitle: "Компактный разбор свежести составов, мотивации раздевалок и предматчевого тонуса" },
+  { actIndex: 4, title: "Турнирная цена очка, таблицы, бомбардиры и сборная", subtitle: "Как грядущие матчи перекроят таблицы РПЛ и Кубка России (Путь РПЛ), гонку снайперов и обойму сборной" },
+  { actIndex: 5, title: "Большие прогнозы экспертов и спор по точным счётам", subtitle: "Подробные прогнозы всех экспертов на каждую грядущую встречу, столкновение аргументов и сценарии игр" },
+];
+
+function getActDefsForSlot(slotType?: MatchTvProgramId) {
+  return slotType === "night_forecast" ? NIGHT_FORECAST_ACT_DEFS : ACT_DEFS;
+}
+
+const DEFAULT_TV_PROGRAMS: Record<MatchTvProgramId, MatchTvProgramConfig> = {
+  midnight: {
+    id: "midnight",
+    enabled: true,
+    title: "Ночной разбор",
+    triggerMode: "daily_time",
+    scheduleTime: "00:01",
+    posterLeadMinutes: 4,
+    publishTelegram: true,
+    aiNote: "",
+  },
+  daytime: {
+    id: "daytime",
+    enabled: false,
+    title: "Дневной разбор",
+    triggerMode: "disabled",
+    scheduleTime: "18:00",
+    posterLeadMinutes: 4,
+    publishTelegram: true,
+    aiNote: "",
+  },
+  night_forecast: {
+    id: "night_forecast",
+    enabled: true,
+    title: "Ночной прогноз",
+    triggerMode: "daily_time",
+    scheduleTime: "23:30",
+    posterLeadMinutes: 4,
+    publishTelegram: true,
+    aiNote: "",
+  },
+};
 
 function isCupRplPathFixture(f: any): boolean {
   if (!f || String(f.comp || "").toLowerCase() !== "cup") return false;
@@ -471,54 +530,96 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
   }
 
   interface EpisodeSlotMeta {
-    slotType: "midnight" | "daytime";
+    slotType: MatchTvProgramId;
     showBrand: string;
     posterHHMM: string;
     airHHMM: string;
     posterTimeLabel: string;
     scheduledStartLabel: string;
     isNight: boolean;
+    isForecastOnly: boolean;
+    aiNote: string;
+    publishTelegram: boolean;
+  }
+
+  function sanitizeProgramConfig(id: MatchTvProgramId, raw: any): MatchTvProgramConfig {
+    const def = DEFAULT_TV_PROGRAMS[id];
+    const obj = raw && typeof raw === "object" ? raw : {};
+    const allowedModes =
+      id === "daytime"
+        ? ["auto_on_round_or_time", "fixed_time", "disabled"]
+        : ["daily_time", "disabled"];
+    let triggerMode = allowedModes.includes(String(obj.triggerMode || ""))
+      ? (String(obj.triggerMode) as MatchTvProgramConfig["triggerMode"])
+      : def.triggerMode;
+    const enabled = obj.enabled !== undefined ? Boolean(obj.enabled) : triggerMode !== "disabled";
+    if (!enabled) triggerMode = "disabled";
+    else if (triggerMode === "disabled") triggerMode = id === "daytime" ? "auto_on_round_or_time" : "daily_time";
+
+    const title = String(obj.title || def.title).replace(/\s+/g, " ").trim().slice(0, 60) || def.title;
+    const scheduleTime = normalizeHHMM(obj.scheduleTime, def.scheduleTime);
+    const posterLeadMinutes = Math.max(1, Math.min(30, Number(obj.posterLeadMinutes ?? def.posterLeadMinutes) || def.posterLeadMinutes));
+    const publishTelegram = obj.publishTelegram !== undefined ? Boolean(obj.publishTelegram) : def.publishTelegram;
+    const aiNote = String(obj.aiNote ?? def.aiNote).trim().slice(0, 2000);
+    return {
+      id,
+      enabled,
+      title,
+      triggerMode,
+      scheduleTime,
+      posterLeadMinutes,
+      publishTelegram,
+      aiNote,
+    };
   }
 
   function buildSlotMeta(opts?: {
-    slotType?: "midnight" | "daytime";
+    slotType?: MatchTvProgramId;
     posterHHMM?: string;
     leadMinutes?: number;
+    programConfig?: MatchTvProgramConfig;
   }): EpisodeSlotMeta {
-    const slotType = opts?.slotType === "daytime" ? "daytime" : "midnight";
-    const lead = Math.max(1, Math.min(30, Number(opts?.leadMinutes || 4)));
-    if (slotType === "daytime") {
-      const posterHHMM = normalizeHHMM(opts?.posterHHMM, "18:00");
-      const airHHMM = addMinutesToHHMM(posterHHMM, lead);
-      const hourNum = Number(airHHMM.slice(0, 2));
-      const showBrand = hourNum >= 17 ? "Вечерний разбор" : "Дневной разбор";
-      return {
-        slotType: "daytime",
-        showBrand,
-        posterHHMM,
-        airHHMM,
-        posterTimeLabel: `${posterHHMM} МСК`,
-        scheduledStartLabel: `${airHHMM} МСК`,
-        isNight: false,
-      };
-    }
+    const slotType: MatchTvProgramId =
+      opts?.slotType === "daytime"
+        ? "daytime"
+        : opts?.slotType === "night_forecast"
+          ? "night_forecast"
+          : "midnight";
+    const cfg = opts?.programConfig || getProgramConfig(slotType);
+    const lead = Math.max(1, Math.min(30, Number(opts?.leadMinutes || cfg.posterLeadMinutes || 4)));
+    const posterHHMM = normalizeHHMM(opts?.posterHHMM, cfg.scheduleTime);
+    const airHHMM = addMinutesToHHMM(posterHHMM, lead);
+    const hourNum = Number(airHHMM.slice(0, 2));
+    const isNight = slotType === "midnight" || slotType === "night_forecast" || hourNum >= 22 || hourNum < 6;
+    const showBrand =
+      cfg.title ||
+      (slotType === "night_forecast"
+        ? "Ночной прогноз"
+        : slotType === "daytime"
+          ? (hourNum >= 17 ? "Вечерний разбор" : "Дневной разбор")
+          : "Ночной разбор");
     return {
-      slotType: "midnight",
-      showBrand: "Ночной разбор",
-      posterHHMM: "00:01",
-      airHHMM: "00:05",
-      posterTimeLabel: "00:01 МСК",
-      scheduledStartLabel: "00:05 МСК",
-      isNight: true,
+      slotType,
+      showBrand,
+      posterHHMM,
+      airHHMM,
+      posterTimeLabel: `${posterHHMM} МСК`,
+      scheduledStartLabel: `${airHHMM} МСК`,
+      isNight,
+      isForecastOnly: slotType === "night_forecast",
+      aiNote: cfg.aiNote || "",
+      publishTelegram: cfg.publishTelegram !== false,
     };
   }
 
   const backdropDataUriCache = new Map<string, string>();
   const BASE_MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
-  function resolvePosterArtworkInfo(themeId?: string, slotType?: "midnight" | "daytime"): { publicUrl: string; fileName: string } {
+  function resolvePosterArtworkInfo(themeId?: string, slotType?: MatchTvProgramId): { publicUrl: string; fileName: string } {
     let fileName = "poster_night_derby_1796060063361.jpg";
-    if (slotType === "daytime" || themeId === "fnl_cup_grit") {
+    if (slotType === "night_forecast") {
+      fileName = "poster_studio_azure_1796060063270.jpg";
+    } else if (slotType === "daytime" || themeId === "fnl_cup_grit") {
       fileName = "poster_daytime_golden_1796060064270.jpg";
     } else if (themeId === "crown_race") {
       fileName = "poster_emerald_crown_1796060063410.jpg";
@@ -531,7 +632,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     };
   }
 
-  function loadPosterArtworkDataUri(themeId?: string, slotType?: "midnight" | "daytime"): string | undefined {
+  function loadPosterArtworkDataUri(themeId?: string, slotType?: MatchTvProgramId): string | undefined {
     const info = resolvePosterArtworkInfo(themeId, slotType);
     const cached = backdropDataUriCache.get(info.fileName);
     if (cached) return cached;
@@ -571,11 +672,21 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
         lastShowAirDate: "",
         lastDaytimePosterDate: "",
         lastDaytimeShowAirDate: "",
+        lastProgramDates: {
+          midnight: { posterDate: "", airDate: "" },
+          daytime: { posterDate: "", airDate: "" },
+          night_forecast: { posterDate: "", airDate: "" },
+        },
         singleRoundModeV1: true,
         scheduleConfig: {
           secondSlotMode: "disabled",
           secondSlotTime: "18:00",
           posterLeadMinutes: 4,
+        },
+        programs: {
+          midnight: { ...DEFAULT_TV_PROGRAMS.midnight },
+          daytime: { ...DEFAULT_TV_PROGRAMS.daytime },
+          night_forecast: { ...DEFAULT_TV_PROGRAMS.night_forecast },
         },
       };
     }
@@ -601,6 +712,49 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
       db.matchTvShows.scheduleConfig.secondSlotMode = "disabled";
       db.matchTvShows.singleRoundModeV1 = true;
     }
+
+    const hadPrograms = Boolean(db.matchTvShows.programs && typeof db.matchTvShows.programs === "object");
+    const rawPrograms = hadPrograms ? db.matchTvShows.programs : {};
+    const daytimeSeed = rawPrograms.daytime || {
+      id: "daytime",
+      enabled: db.matchTvShows.scheduleConfig.secondSlotMode !== "disabled",
+      title: DEFAULT_TV_PROGRAMS.daytime.title,
+      triggerMode: db.matchTvShows.scheduleConfig.secondSlotMode,
+      scheduleTime: db.matchTvShows.scheduleConfig.secondSlotTime,
+      posterLeadMinutes: db.matchTvShows.scheduleConfig.posterLeadMinutes,
+      publishTelegram: true,
+      aiNote: "",
+    };
+    db.matchTvShows.programs = {
+      midnight: sanitizeProgramConfig("midnight", rawPrograms.midnight),
+      daytime: sanitizeProgramConfig("daytime", daytimeSeed),
+      night_forecast: sanitizeProgramConfig("night_forecast", rawPrograms.night_forecast),
+    };
+    // Keep scheduleConfig synchronized with daytime program
+    const dCfg = db.matchTvShows.programs.daytime;
+    db.matchTvShows.scheduleConfig = {
+      secondSlotMode: dCfg.enabled ? (dCfg.triggerMode === "fixed_time" ? "fixed_time" : "auto_on_round_or_time") : "disabled",
+      secondSlotTime: dCfg.scheduleTime,
+      posterLeadMinutes: dCfg.posterLeadMinutes,
+    };
+
+    if (!db.matchTvShows.lastProgramDates || typeof db.matchTvShows.lastProgramDates !== "object") {
+      db.matchTvShows.lastProgramDates = {};
+    }
+    const lpd = db.matchTvShows.lastProgramDates;
+    lpd.midnight = {
+      posterDate: String(lpd.midnight?.posterDate || db.matchTvShows.lastPosterDate || ""),
+      airDate: String(lpd.midnight?.airDate || db.matchTvShows.lastShowAirDate || ""),
+    };
+    lpd.daytime = {
+      posterDate: String(lpd.daytime?.posterDate || db.matchTvShows.lastDaytimePosterDate || ""),
+      airDate: String(lpd.daytime?.airDate || db.matchTvShows.lastDaytimeShowAirDate || ""),
+    };
+    lpd.night_forecast = {
+      posterDate: String(lpd.night_forecast?.posterDate || ""),
+      airDate: String(lpd.night_forecast?.airDate || ""),
+    };
+
     return db.matchTvShows as {
       episodes: MatchTvEpisode[];
       expertStats: Record<
@@ -623,7 +777,23 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
       lastShowAirDate?: string;
       lastDaytimePosterDate?: string;
       lastDaytimeShowAirDate?: string;
+      lastProgramDates: Record<MatchTvProgramId, { posterDate: string; airDate: string }>;
       scheduleConfig: MatchTvScheduleConfig;
+      programs: Record<MatchTvProgramId, MatchTvProgramConfig>;
+    };
+  }
+
+  function getProgramConfig(id: MatchTvProgramId): MatchTvProgramConfig {
+    const store = ensureStore();
+    return store.programs[id] || { ...DEFAULT_TV_PROGRAMS[id] };
+  }
+
+  function getAllProgramConfigs(): Record<MatchTvProgramId, MatchTvProgramConfig> {
+    const store = ensureStore();
+    return {
+      midnight: { ...store.programs.midnight },
+      daytime: { ...store.programs.daytime },
+      night_forecast: { ...store.programs.night_forecast },
     };
   }
 
@@ -1911,6 +2081,34 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
       },
     ];
 
+    if (slotMeta.isForecastOnly) {
+      const upList = snap.todayMatches.length ? snap.todayMatches : snap.upcomingMatches;
+      const upRoundTitle = snap.upcomingRoundTitle || "ближайшего тура";
+      const upCount = upList.length;
+      const forecastTheme: MatchTvThemeSpec = {
+        id: "moments_var",
+        dedicationTitle: `${slotMeta.showBrand}: главные прогнозы на ${upRoundTitle}`,
+        dedicationSubtitle: "Предматчевый разбор пар, тактические дуэли тренеров, судейский градус и точные счёта экспертов",
+        tagline: `АФИША ПРОГРАММЫ · ${slotMeta.showBrand.toUpperCase()}`,
+        bgStart: "#071124",
+        bgMid: "#0f2242",
+        bgEnd: "#17142e",
+        accentPrimary: "#38bdf8",
+        accentSecondary: "#f59e0b",
+        badgeBg: "#0284c7",
+      };
+      const posterHeadline = `${slotMeta.showBrand.toUpperCase()} №${episodeNumber}: ${upRoundTitle.toUpperCase()}`;
+      const posterPreviewText = `Большой предматчевый выпуск «${slotMeta.showBrand}»: разберём ${upCount ? `${upCount} предстоящих игр` : "ключевые пары"} ${upRoundTitle}, расстановки и форму лидеров, таблицы и спорные прогнозы экспертов.`;
+      const posterAgenda = [
+        `01. Повестка ${upRoundTitle} (${upCount || "главные"} пар в прогнозе)`,
+        `02. Тактические дуэли тренеров и ключевые связки игроков`,
+        `03. Градус единоборств, стандарты и арбитраж с С. Лапочкиным`,
+        `04. Цена очка в таблице РПЛ и Кубка России · Путь РПЛ`,
+        `05. Точные прогнозы всех экспертов и спор по сценариям`,
+      ];
+      return { theme: forecastTheme, posterHeadline, posterPreviewText, posterAgenda };
+    }
+
     let chosenIdx = (hashStr(dateStr + roundTitle + slotMeta.slotType) + episodeNumber) % THEMES.length;
     if (derbyToday && episodeNumber % 2 === 1) chosenIdx = 0;
     else if (hasCup || hasSupercup || hasNational) chosenIdx = 4;
@@ -2109,7 +2307,15 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     const expectedPredCount = poolFx.length * mainExperts.length;
     const roundTitle = snap.focusedRound?.displayTitle || "Сыгранный тур";
 
-    const blueprintRules = `БЛОК «blueprint» — АФИША ПРОГРАММЫ И МАТРИЦА ПРОГНОЗОВ:
+    const blueprintRules = slotMeta.isForecastOnly
+      ? `БЛОК «blueprint» — АФИША ПРОГРАММЫ «${slotMeta.showBrand}» И МАТРИЦА ПРОГНОЗОВ:
+1) АФИША ПРОГРАММЫ (предматчевый анонс без выдуманных итогов):
+   - Афиша — это анонс предматчевой телепередачи «${slotMeta.showBrand}» перед туром «${snap.upcomingRoundTitle}».
+   - Назови конкретный грядущий тур («${snap.upcomingRoundTitle}») и главные предматчевые интриги.
+2) ПОЛНАЯ МАТРИЦА ПРОГНОЗОВ ЭКСПЕРТОВ (для финального блока выпуска):
+   - НА КАЖДЫЙ предстоящий матч ниже КАЖДЫЙ из ${mainExperts.length} основных экспертов (${mainExperts.map((e) => e.shortName).join(", ")}) делает свой отдельный прогноз (итого ${expectedPredCount} объектов в blueprint.predictions).
+   - У экспертов должны отличаться сценарии и точный счёт в их манере (без букмекерских коэффициентов и денег).`
+      : `БЛОК «blueprint» — АФИША ПРОГРАММЫ И МАТРИЦА ПРОГНОЗОВ:
 1) АФИША ПРОГРАММЫ (строго БЕЗ СПОЙЛЕРОВ!):
    - Афиша — это анонс телепередачи «${slotMeta.showBrand}» без счёта сыгранных матчей, без авторов голов и без предсказанных экспертами счётов.
    - Назови конкретный разбираемый тур («${roundTitle}») и главные интриги разговора.
@@ -2261,7 +2467,10 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     return { themeSpec, predictions };
   }
 
-  function computeActTargetQuotas(doneMatchesCount: number): number[] {
+  function computeActTargetQuotas(doneMatchesCount: number, isForecastOnly = false): number[] {
+    if (isForecastOnly) {
+      return [50, 128, 42, 4, 52, 62]; // = 338
+    }
     // 6 разделов: actIndex 3 («Интервью и состояние игроков») короткий на 50–70 слов (4 реплики), суммарный ориентир ~338
     if (doneMatchesCount <= 0) {
       return [54, 70, 60, 4, 75, 75]; // = 338
@@ -2302,9 +2511,9 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     const out: any[] = [];
     const [cherd, shnyak, pisar, shirok, vet] = experts;
     const isBubnov = vet.id === "bubnov";
-    const quotas = computeActTargetQuotas(snap.doneMatches.length);
+    const quotas = computeActTargetQuotas(snap.doneMatches.length, slotMeta.isForecastOnly);
     const targetForAct = quotas[actIndex] || 42;
-    const rng = makeRng(`det_act_${actIndex}_${snap.dateStr}_${snap.focusedRound?.roundKey || "all"}_${vet.id}`);
+    const rng = makeRng(`det_act_${actIndex}_${snap.dateStr}_${slotMeta.slotType}_${snap.focusedRound?.roundKey || "all"}_${vet.id}`);
     const pick = <T,>(arr: T[]): T => arr[Math.floor(rng() * arr.length) % arr.length];
 
     const push = (prof: MatchTvExpertProfile, text: string, topicTag: string, extra?: any) => {
@@ -2324,6 +2533,171 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     const s1 = snap.topScorers[1];
     const s2 = snap.topScorers[2];
     const todayList = snap.todayMatches.length ? snap.todayMatches : snap.upcomingMatches;
+
+    if (slotMeta.isForecastOnly && actIndex <= 3) {
+      const upFocus = todayList.slice(0, 8);
+      if (actIndex === 0) {
+        const up0 = upFocus[0];
+        push(
+          cherd,
+          `Доброй ночи, уважаемые зрители и любители российского футбола! Вы смотрите прямой эфир программы «${slotMeta.showBrand}» на канале «ТВ» — мы в студии за считанные часы до матчей ${snap.upcomingRoundTitle} собираем все главные расклады и прогнозы.`,
+          "Приветствие и студия"
+        );
+        push(
+          cherd,
+          `С вами Георгий Черданцев, а рядом со мной в студии сегодня Дмитрий Шнякин, Николай Писарев, Роман Широков и ${vet.name}! Чуть позже к разговору о градусе единоборств и риске карточек подключится бывший арбитр ФИФА ${refereeExpert.name}.`,
+          "Представление участников"
+        );
+        push(
+          shnyak,
+          `Всем привет, друзья! В «${slotMeta.showBrand}» сегодня особенный нерв: смотрим на афишу ${snap.upcomingRoundTitle}, статистические тренды и то, кто подходит к играм на пике формы.`,
+          "Представление участников"
+        );
+        push(
+          pisar,
+          `Рад всех видеть! Перед туром всегда самое интересное — заглянуть в тренерские штабы и понять, какие тактические ловушки они готовят друг другу.`,
+          "Представление участников"
+        );
+        push(
+          shirok,
+          `Добрый вечер. Предупреждаю сразу: дежурных реверансов фаворитам от меня в прогнозах не будет — кто недооценит выезд или соперника из нижней половины, поплатится очками.`,
+          "Представление участников"
+        );
+        push(
+          vet,
+          isBubnov
+            ? `Здравствуйте! Перед туром смотрим на дисциплину и брак в предыдущих встречах — по цифрам сразу видно, кто готов терпеть, а кто посыплется под давлением.`
+            : `Привет всем болельщикам! Предвкушаю боевой тур — в таблице сейчас такая теснота, что каждая игра как мини-финал.`,
+          "Представление участников"
+        );
+        if (upFocus.length) {
+          push(
+            cherd,
+            `На афише ${snap.upcomingRoundTitle} выделяются пары: ${upFocus.slice(0, 5).map((m) => `«${m.homeName}» — «${m.awayName}» (${m.matchTime})`).join(", ")}.`,
+            "Анонс тура"
+          );
+        }
+        if (top1 && top2) {
+          push(
+            shnyak,
+            `В таблице РПЛ ориентир держит «${top1.name}» (${top1.pts} очк.), следом идут «${top2.name}» (${top2.pts} очк.)${top3 ? ` и «${top3.name}» (${top3.pts} очк.)` : ""} — любая осечка перед паузой стоит дорого.`,
+            "Турнирная интрига"
+          );
+        }
+        settledPrev.slice(0, 3).forEach((sp, idx) => {
+          const spProf = [shnyak, shirok, pisar][idx % 3];
+          push(
+            spProf,
+            `К слову, о прошлых прогнозах: на «${sp.matchTitle}» ${sp.expertName} ставил ${sp.predictedScore}, а сыграли ${sp.resultScore} (${sp.status === "exact" ? "точное попадание!" : sp.status === "outcome" ? "угаданный исход" : "сценарий ушёл в сторону"}).`,
+            "Проверка прошлых прогнозов"
+          );
+        });
+        if (up0) {
+          push(
+            pisar,
+            `Давайте переходить к детальному разбору каждой предстоящей пары — начнём с вывески «${up0.homeName}» — «${up0.awayName}».`,
+            "Переход к разбору пар",
+            { focusFixtureId: up0.id }
+          );
+        }
+        return out;
+      }
+
+      if (actIndex === 1) {
+        if (!upFocus.length) {
+          push(cherd, `В ближайшем окне ждём утверждения расписания следующих туров, а пока оцениваем текущий баланс сил штабов и лидеров команд.`, "Предматчевый анализ");
+          return out;
+        }
+        upFocus.forEach((m, idx) => {
+          const pairTag = `${m.homeName} — ${m.awayName}`;
+          const leadP = [cherd, shnyak, pisar, shirok, vet][idx % 5];
+          const tacP = [pisar, shirok, shnyak, vet, cherd][(idx + 1) % 5];
+          const hStar = m.homeKeyPlayers?.[0] || "лидеры хозяев";
+          const aStar = m.awayKeyPlayers?.[0] || "атака гостей";
+          push(
+            leadP,
+            `Разбираем предстоящую игру «${m.homeName}» — «${m.awayName}» (${m.compLabel}, ${m.matchDate} в ${m.matchTime})${m.derby ? " — горячее дерби!" : ""}. Хозяева дома обычно стартуют агрессивно, а главная ударная сила здесь — ${hStar}.`,
+            pairTag,
+            { focusComp: m.comp, focusFixtureId: m.id }
+          );
+          push(
+            tacP,
+            `В дуэли штабов (${m.homeCoach || m.homeName} против ${m.awayCoach || m.awayName}) решающей станет середина поля: если гости дадут разбежаться ${aStar} на свободном пространстве, фавориту придётся очень тяжело.${m.weather ? ` Погода (${m.weather}) тоже добавит ценности стандартам.` : ""}`,
+            pairTag,
+            { focusFixtureId: m.id }
+          );
+          push(
+            shirok,
+            `По соотношению сил здесь важно не обмануться вывеской: «${m.awayName}» умеет терпеть в среднем блоке и ловить соперника на первом же неточном пасе назад.`,
+            pairTag,
+            { focusFixtureId: m.id }
+          );
+        });
+        push(
+          cherd,
+          `С тактикой и звёздами пар разобрались — теперь подключаем Сергея Лапочкина, чтобы понять, где в этих матчах ждём самых жёстких стыков и риска карточек.`,
+          "Переход к арбитражу"
+        );
+        return out;
+      }
+
+      if (actIndex === 2) {
+        push(
+          cherd,
+          `Сергей, в «${slotMeta.showBrand}» заглядываем вперёд: в каких предстоящих играх накал единоборств обещает максимум работы для арбитров и бригады VAR?`,
+          "Включение арбитра"
+        );
+        push(
+          refereeExpert,
+          `Приветствую, коллеги! Перед стартом тура я всегда смотрю на пары, где сталкиваются высокий прессинг и быстрые фланги — именно там чаще всего возникают пограничные стыки на скорости в штрафной и срывы перспективных атак.`,
+          "Предматчевый арбитраж"
+        );
+        upFocus.slice(0, 4).forEach((m, idx) => {
+          const asker = [shnyak, shirok, vet, pisar][idx % 4];
+          push(
+            asker,
+            `Сергей, по паре «${m.homeName}» — «${m.awayName}» чего ждёшь от судейской планки — дадут бороться в британском стиле или сразу придушат жёлтыми карточками?`,
+            `Арбитраж: ${m.homeName} — ${m.awayName}`,
+            { focusFixtureId: m.id }
+          );
+          push(
+            refereeExpert,
+            `В матче «${m.homeName}» — «${m.awayName}» ключевым будет контроль первых пятнадцати минут и единоборства на стандартах. Важно, чтобы арбитр с порога чётко обозначил критерий толчков в спину и игры локтями.`,
+            `Арбитраж: ${m.homeName} — ${m.awayName}`,
+            { focusFixtureId: m.id }
+          );
+        });
+        push(
+          shnyak,
+          `Спасибо, Сергей! Теперь коротко пробежимся по готовности штабов и лидеров перед самым выходом на поле.`,
+          "Переход к готовности команд"
+        );
+        return out;
+      }
+
+      // actIndex === 3 (50-70 слов о предматчевой готовности штабов и игроков)
+      const u0 = upFocus[0];
+      const u1 = upFocus[1] || upFocus[0];
+      push(
+        shnyak,
+        `Перед стартом ${snap.upcomingRoundTitle} штаб ${u0?.homeCoach || "хозяев"} делает ставку на высокий темп с первых минут.`,
+        "Готовность штабов",
+        u0 ? { focusFixtureId: u0.id } : undefined
+      );
+      push(
+        pisar,
+        `Лидеры вроде ${u0?.homeKeyPlayers?.[0] || "ключевых форвардов"} подходят к туру в хорошем тонусе и без лишней перегрузки.`,
+        "Тонус лидеров",
+        u0 ? { focusFixtureId: u0.id } : undefined
+      );
+      push(
+        vet,
+        `А у «${u1?.awayName || "гостей"}» ${u1?.awayCoach || "тренерский штаб"} настраивает раздевалку на дисциплину и терпение.`,
+        "Настрой раздевалки",
+        u1 ? { focusFixtureId: u1.id } : undefined
+      );
+      return enforceWordRangeOnLines(out, 70);
+    }
 
     if (actIndex === 0) {
       const firstMatch = doneAll[0];
@@ -3065,18 +3439,48 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     experts: MatchTvExpertProfile[],
     refereeExpert: MatchTvExpertProfile,
     snap: ReturnType<typeof collectStudioSnapshot>,
-    predictions: MatchTvExpertPrediction[]
+    predictions: MatchTvExpertPrediction[],
+    slotMeta?: EpisodeSlotMeta
   ) {
     const [cherd, shnyak, pisar, shirok, vet] = experts;
     const isBubnov = vet.id === "bubnov";
     const doneAll = snap.doneMatches;
+    const upAll = snap.todayMatches.length ? snap.todayMatches : snap.upcomingMatches;
     const dm = doneAll.length ? doneAll[slotIdx % doneAll.length] : null;
+    const um = upAll.length ? upAll[slotIdx % upAll.length] : null;
     const pr = predictions.length ? predictions[slotIdx % predictions.length] : null;
     const top1 = snap.rplLeaders[0];
     const top2 = snap.rplLeaders[1];
     const sp = actIdx === 2 && slotIdx % 2 === 1
       ? refereeExpert
       : experts[(slotIdx + actIdx) % experts.length];
+    const actDefs = getActDefsForSlot(slotMeta?.slotType);
+
+    if (slotMeta?.isForecastOnly && actIdx === 1 && um) {
+      const variants = [
+        `Если заглянуть глубже в расклад «${um.homeName}» — «${um.awayName}», многое решит, кто первым заберёт центр поля и темп переходных фаз.`,
+        `В паре «${um.homeName}» — «${um.awayName}» обратите внимание на стандарты и вторые мячи — в плотных предматчевых сценариях они дают решающий перевес.`,
+        `У «${um.homeName}» против «${um.awayName}» особенно интересна дуэль лидеров: ${um.homeKeyPlayers?.[0] || "атаки хозяев"} и ${um.awayKeyPlayers?.[0] || "обороны гостей"}.`,
+      ];
+      return {
+        speakerId: sp.id,
+        text: variants[slotIdx % variants.length],
+        topicTag: `${um.homeName} — ${um.awayName}`,
+        focusFixtureId: um.id,
+      };
+    }
+
+    if (slotMeta?.isForecastOnly && actIdx === 2 && um) {
+      const text = sp.id === refereeExpert.id
+        ? `В предстоящей встрече «${um.homeName}» — «${um.awayName}» арбитру важно с первых минут пресекать тактические срывы атак в середине поля, чтобы игра не перегрелась к концовке.`
+        : `Сергей, по матчу «${um.homeName}» — «${um.awayName}» наверняка будет много жёстких стыков на флангах — цена карточки там сразу скажется на заменах.`;
+      return {
+        speakerId: sp.id,
+        text,
+        topicTag: `Арбитраж: ${um.homeName} — ${um.awayName}`,
+        focusFixtureId: um.id,
+      };
+    }
 
     if (actIdx === 1 && dm) {
       const starHint = dm.topPerformers[0] || dm.homeKeyPlayers[0] || dm.awayKeyPlayers[0] || "";
@@ -3130,14 +3534,14 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     }
 
     const genPool = [
-      `Кстати, ${isBubnov ? "по проценту брака в переходных фазах" : "по настрою на первые пятнадцать минут"} этот тур вообще стал одним из самых нервных за последнее время — и в следующем уикенде градус точно не упадёт.`,
+      `Кстати, ${isBubnov ? "по проценту брака в переходных фазах" : "по настрою на первые пятнадцать минут"} этот отрезок сезона вообще стал одним из самых нервных за последнее время — и в ближайших матчах градус точно не упадёт.`,
       `И посмотрите, как быстро меняются оценки: ещё вчера казалось, что одна команда поймала спад, а один удачный отрезок после перерыва полностью возвращает уверенность.`,
       `Вот за эту непредсказуемость мы такой футбол и разбираем до глубокой ночи — каждый тур подкидывает новую загадку для тренеров и игроков.`,
     ];
     return {
       speakerId: [cherd, shnyak, pisar, shirok, vet][slotIdx % 5].id,
       text: genPool[slotIdx % genPool.length],
-      topicTag: ACT_DEFS[actIdx]?.title || "Студийное обсуждение",
+      topicTag: actDefs[actIdx]?.title || "Студийное обсуждение",
     };
   }
 
@@ -3162,7 +3566,10 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     const actsCopy = rawActsLines.map((arr) => [...(arr || [])]);
     const refereeExpert = cast.find((c) => c.poolKind === "referee") || getExpertProfile("lapochkin") || host;
     const validCastIds = new Set(cast.map((c) => c.id));
-    const roundTitle = snap.focusedRound?.displayTitle || "сыгранного тура";
+    const actDefs = getActDefsForSlot(slotMeta.slotType);
+    const roundTitle = slotMeta.isForecastOnly
+      ? (snap.upcomingRoundTitle || "Ближайший тур")
+      : (snap.focusedRound?.displayTitle || "сыгранного тура");
 
     // Жёсткая межактовая очистка от дублей и повторяющихся фраз перед сборкой выпуска
     const seenAcrossEpisode: any[] = [];
@@ -3172,17 +3579,18 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     }
 
     const totalCount = () => actsCopy.reduce((sum, arr) => sum + arr.length, 0);
-    const quotas = computeActTargetQuotas(snap.doneMatches.length);
+    const quotas = computeActTargetQuotas(snap.doneMatches.length, slotMeta.isForecastOnly);
 
     // 1. Для AI никогда не подмешиваем заготовленные реплики; для engine/hybrid добавляем ТОЛЬКО строго уникальные (без повторов!)
     if (generatedBy !== "ai") {
-      const minGuard = Math.min(TARGET_REPLICAS_MIN, 110 + snap.doneMatches.length * 22 + predictions.length);
+      const upCount = (snap.todayMatches.length ? snap.todayMatches : snap.upcomingMatches).length;
+      const minGuard = Math.min(TARGET_REPLICAS_MIN, 110 + (slotMeta.isForecastOnly ? upCount : snap.doneMatches.length) * 20 + predictions.length);
       let padGuard = 0;
       let consecutiveSkips = 0;
       while (totalCount() < minGuard && padGuard < 180 && consecutiveSkips < 12) {
         let bestAct = 1;
         let bestDeficit = -999;
-        for (let a = 0; a < ACT_DEFS.length; a++) {
+        for (let a = 0; a < actDefs.length; a++) {
           if (a === 3) continue;
           const deficit = (quotas[a] || 40) - actsCopy[a].length;
           if (deficit > bestDeficit) {
@@ -3190,7 +3598,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
             bestAct = a;
           }
         }
-        const extraLine = buildSupplementalContextualLine(bestAct, padGuard, experts, refereeExpert, snap, predictions);
+        const extraLine = buildSupplementalContextualLine(bestAct, padGuard, experts, refereeExpert, snap, predictions, slotMeta);
         const allCurrent = actsCopy.flat();
         const uniqueCheck = dedupeDialogueLines([extraLine], allCurrent);
         if (uniqueCheck.length) {
@@ -3213,7 +3621,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
       // Находим раздел с наибольшим перебором относительно квоты (акт 3 интервью на 50–70 слов не трогаем)
       let overAct = 1;
       let maxOver = -999;
-      for (let a = 0; a < ACT_DEFS.length; a++) {
+      for (let a = 0; a < actDefs.length; a++) {
         if (a === 3) continue;
         const over = actsCopy[a].length - (quotas[a] || 40);
         if (over > maxOver && actsCopy[a].length > 10) {
@@ -3260,7 +3668,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
 
     // Финальная сквозная очистка от любых дублей после сжатия/слияний
     const finalSeen: any[] = [];
-    for (let a = 0; a < ACT_DEFS.length; a++) {
+    for (let a = 0; a < actDefs.length; a++) {
       actsCopy[a] = dedupeDialogueLines(actsCopy[a] || [], finalSeen);
       finalSeen.push(...actsCopy[a]);
     }
@@ -3270,8 +3678,8 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     let cursorSec = 0;
     let lineIdx = 0;
 
-    for (let aIdx = 0; aIdx < ACT_DEFS.length; aIdx++) {
-      const aDef = ACT_DEFS[aIdx];
+    for (let aIdx = 0; aIdx < actDefs.length; aIdx++) {
+      const aDef = actDefs[aIdx];
       const actStart = cursorSec;
       const arr = actsCopy[aIdx] || [];
       for (const raw of arr) {
@@ -3316,12 +3724,18 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
 
     const predMatchesCount = new Set(predictions.map((p) => p.fixtureId)).size;
     // Хайлайты для афиши — строго БЕЗ спойлеров счёта!
-    const highlights: string[] = [
-      `Тур в разборе: ${roundTitle} (${snap.doneMatches.length} матчей)`,
-      `Анализ моментов, голов, сейвов вратарей и решений VAR`,
-      `Следующий тур: ${snap.upcomingRoundTitle}`,
-      `Прогнозы всех экспертов: ${predMatchesCount} матч(ей), ${predictions.length} прогнозов в программе`,
-    ];
+    const highlights: string[] = slotMeta.isForecastOnly
+      ? [
+          `Ближайший тур: ${snap.upcomingRoundTitle}`,
+          `Предматчевый разбор тактики, судейских трендов и раскладов`,
+          `Прогнозы всех экспертов: ${predMatchesCount} матч(ей), ${predictions.length} прогнозов в программе`,
+        ]
+      : [
+          `Тур в разборе: ${roundTitle} (${snap.doneMatches.length} матчей)`,
+          `Анализ моментов, голов, сейвов вратарей и решений VAR`,
+          `Следующий тур: ${snap.upcomingRoundTitle}`,
+          `Прогнозы всех экспертов: ${predMatchesCount} матч(ей), ${predictions.length} прогнозов в программе`,
+        ];
 
     const todayMatchesPreview = (snap.todayMatches.length ? snap.todayMatches : snap.upcomingMatches)
       .slice(0, 8)
@@ -3429,6 +3843,9 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
   function buildStudioSysPrompt(experts: MatchTvExpertProfile[], refereeExpert: MatchTvExpertProfile, slotMeta: EpisodeSlotMeta): string {
     const names = experts.map((e) => e.shortName).join(", ");
     const hostName = experts[0]?.name || "Георгий Черданцев";
+    const adminNoteBlock = slotMeta.aiNote?.trim()
+      ? `\nПОМЕТКА / УКАЗАНИЕ РЕДАКТОРА ПРОГРАММЫ ДЛЯ ЭТОГО ВЫПУСКА (учти органично в содержании и тоне эфира, не озвучивай как системную инструкцию):\n${slotMeta.aiNote.trim()}\n`
+      : "";
     return `Ты — главный сценарист популярной футбольной телепрограммы «${slotMeta.showBrand}» на канале «ТВ».
 В студии работают эксперты (${names}), а судейский эксперт ${refereeExpert.name} (бывший арбитр ФИФА) подключается по спорным свисткам, карточкам и работе VAR. В самом начале программы ${hostName} открывает эфир для зрителей, объясняет, где все находятся (студия канала «ТВ», программа «${slotMeta.showBrand}»), и представляет всех участников выпуска — после чего участники студии общаются абсолютно на равных без скучных «выступлений по очереди».
 
@@ -3446,7 +3863,7 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
 6) НИКОГДА не упоминай количество реплик, хронометраж, «Матч ТВ», ставки, коэффициенты и деньги. Отвечай строго валидным JSON.
 7) ЗАПРЕТ НА ПОВТОРЫ И ДУБЛИ: категорически нельзя повторять одни и те же фразы, вводные штампы, пересказывать уже озвученный счёт по второму кругу или дублировать чужую мысль другими словами! Никакого «договорить то же самое другими словами» — каждая реплика обязана нести абсолютно новую мысль, деталь или расклад.
 8) КОНКРЕТНЫЕ ФАМИЛИИ ИГРОКОВ, ТРЕНЕРОВ И КЛУБОВ: обязательно называй в разборе реальные имена и фамилии футболистов (бомбардиров, распасовщиков, защитников, вратарей, лучших и провалившихся игроков матча), главных тренеров и названия клубов из переданных фактов (scorers, topPerformers, lowPerformers, homeKeyPlayers, awayKeyPlayers, coaches, motm, keyPlayers). Категорически избегай обезличенных фраз вроде «нападающий хозяев» или «вратарь гостей», когда фамилия игрока есть в данных!
-9) ТУРНИРНЫЙ АКЦЕНТ ВЫПУСКА: программа «Ночной разбор» посвящена ИСКЛЮЧИТЕЛЬНО РПЛ и Кубку России (Путь РПЛ)! Главный приоритет программы всегда принадлежит тому из этих двух турниров, чей тур только что завершился: если завершился тур РПЛ — 80–85% аналитики, таблицы и раскладов про РПЛ; если завершился тур Кубка России (Путь РПЛ) — 80–85% внимания про Кубок России · Путь РПЛ (группы A–D, очки 3/2/1/0, серии пенальти, плей-офф Пути РПЛ), без увода эфира в чужие таблицы и другие лиги.`;
+9) ТУРНИРНЫЙ АКЦЕНТ ВЫПУСКА: программа «${slotMeta.showBrand}» посвящена ИСКЛЮЧИТЕЛЬНО РПЛ и Кубку России (Путь РПЛ), Суперкубку и матчам сборной! ${slotMeta.isForecastOnly ? "Этот выпуск — предматчевый («Ночной прогноз»): фокусируйся на грядущих матчах, готовности команд, турнирных ставках и прогнозах экспертов, не выдумывай несуществующих итоговых счётов предстоящих игр!" : "Главный приоритет программы всегда принадлежит тому турниру, чей тур только что завершился: если завершился тур РПЛ — 80–85% аналитики, таблицы и раскладов про РПЛ; если завершился тур Кубка России (Путь РПЛ) — 80–85% внимания про Кубок России · Путь РПЛ (группы A–D, очки 3/2/1/0, серии пенальти, плей-офф Пути РПЛ), без увода эфира в чужие таблицы и другие лиги."}${adminNoteBlock}`;
   }
 
   function normalizeLineForDedupe(text: string): string {
@@ -3698,107 +4115,190 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     targetLines: number,
     slotMeta: EpisodeSlotMeta
   ) {
-    const aDef = ACT_DEFS[actIndex];
-    const roundTitle = snap.focusedRound?.displayTitle || "сыгранного тура";
-    const fComp = snap.focusedComp || "rpl";
+    const actDefs = getActDefsForSlot(slotMeta.slotType);
+    const aDef = actDefs[actIndex];
+    const roundTitle = slotMeta.isForecastOnly
+      ? (snap.upcomingRoundTitle || "ближайший тур")
+      : (snap.focusedRound?.displayTitle || "сыгранного тура");
+    const upFxForSpec = (snap.todayMatches.length ? snap.todayMatches : snap.upcomingMatches).slice(0, 8);
+    const fComp = slotMeta.isForecastOnly
+      ? String(upFxForSpec[0]?.comp || snap.focusedComp || "rpl").toLowerCase()
+      : (snap.focusedComp || "rpl");
     const isCupFocus = fComp === "cup";
     let contextObj: any;
     if (actIndex === 0) {
       const scen = snap.tournamentScenarios;
-      contextObj = {
-        showBrand: slotMeta.showBrand,
-        channelName: "ТВ",
-        studioLocation: slotMeta.isNight
-          ? "Ночная футбольная студия канала «ТВ», программа «Ночной разбор» (прямой ночной эфир)"
-          : `Футбольная студия канала «ТВ», программа «${slotMeta.showBrand}» (прямой эфир)`,
-        airTimeLabel: slotMeta.scheduledStartLabel,
-        hostSpeakerId: experts[0]?.id || "cherdantsev",
-        hostName: experts[0]?.name || "Георгий Черданцев",
-        participantsToIntroduce: [...experts, refereeExpert].map((p) => ({
-          id: p.id,
-          name: p.name,
-          shortName: p.shortName,
-          roleTitle: p.roleTitle,
-          specialty: p.specialty,
-          isRefereeGuest: p.poolKind === "referee",
-        })),
-        dateStr: snap.dateStr,
-        focusedTour: roundTitle,
-        focusedComp: fComp,
-        focusedCompLabel: snap.focusedCompLabel,
-        tournamentFocusDirective: snap.focusDirective,
-        playedMatchesInTourCount: snap.doneMatches.length,
-        roundMatchResults: snap.doneMatches.map((m) => ({
-          fixtureId: m.id,
-          pair: `${m.homeName} — ${m.awayName}`,
-          score: `${m.hg}:${m.ag}${m.penScore ? ` (пен. ${m.penScore})` : ""}`,
-          comp: m.compLabel,
-          derby: !!m.derby,
-          coaches: [m.coachHome, m.coachAway].filter(Boolean),
-          scorers: m.scorers.slice(0, 4),
-          topPerformers: m.topPerformers.slice(0, 2),
-          homeKeyPlayers: m.homeKeyPlayers.slice(0, 2),
-          awayKeyPlayers: m.awayKeyPlayers.slice(0, 2),
-        })),
-        ...(isCupFocus
-          ? { cupGroupsOverview: scen.cupGroups.map((g: any) => g.summaryLine), rplLeaderBrief: snap.rplStandingsBrief.slice(0, 3) }
-          : { rplStandingsOverview: snap.rplStandingsBrief.slice(0, 8), rplBottomOverview: snap.rplStandingsBrief.slice(-4) }),
-        upcomingTour: snap.upcomingRoundTitle,
-        theme: theme.dedicationTitle,
-        settledPrevPredictions: settledPrev.slice(0, 14),
-      };
+      contextObj = slotMeta.isForecastOnly
+        ? {
+            showBrand: slotMeta.showBrand,
+            channelName: "ТВ",
+            studioLocation: `Футбольная студия канала «ТВ», программа «${slotMeta.showBrand}» (прямой предматчевый эфир)`,
+            airTimeLabel: slotMeta.scheduledStartLabel,
+            hostSpeakerId: experts[0]?.id || "cherdantsev",
+            hostName: experts[0]?.name || "Георгий Черданцев",
+            participantsToIntroduce: [...experts, refereeExpert].map((p) => ({
+              id: p.id,
+              name: p.name,
+              shortName: p.shortName,
+              roleTitle: p.roleTitle,
+              specialty: p.specialty,
+              isRefereeGuest: p.poolKind === "referee",
+            })),
+            dateStr: snap.dateStr,
+            upcomingTour: snap.upcomingRoundTitle,
+            upcomingFixturesAgenda: upFxForSpec.map((m) => ({
+              fixtureId: m.id,
+              pair: `${m.homeName} — ${m.awayName}`,
+              comp: m.compLabel,
+              time: `${m.matchDate} ${m.matchTime}`,
+              derby: !!m.derby,
+              coaches: [m.homeCoach, m.awayCoach].filter(Boolean),
+              homeKeyPlayers: (m.homeKeyPlayers || []).slice(0, 2),
+              awayKeyPlayers: (m.awayKeyPlayers || []).slice(0, 2),
+            })),
+            rplStandingsOverview: snap.rplStandingsBrief.slice(0, 8),
+            cupGroupsOverview: scen.cupGroups.map((g: any) => g.summaryLine),
+            theme: theme.dedicationTitle,
+            settledPrevPredictions: settledPrev.slice(0, 14),
+          }
+        : {
+            showBrand: slotMeta.showBrand,
+            channelName: "ТВ",
+            studioLocation: slotMeta.isNight
+              ? `Ночная футбольная студия канала «ТВ», программа «${slotMeta.showBrand}» (прямой ночной эфир)`
+              : `Футбольная студия канала «ТВ», программа «${slotMeta.showBrand}» (прямой эфир)`,
+            airTimeLabel: slotMeta.scheduledStartLabel,
+            hostSpeakerId: experts[0]?.id || "cherdantsev",
+            hostName: experts[0]?.name || "Георгий Черданцев",
+            participantsToIntroduce: [...experts, refereeExpert].map((p) => ({
+              id: p.id,
+              name: p.name,
+              shortName: p.shortName,
+              roleTitle: p.roleTitle,
+              specialty: p.specialty,
+              isRefereeGuest: p.poolKind === "referee",
+            })),
+            dateStr: snap.dateStr,
+            focusedTour: roundTitle,
+            focusedComp: fComp,
+            focusedCompLabel: snap.focusedCompLabel,
+            tournamentFocusDirective: snap.focusDirective,
+            playedMatchesInTourCount: snap.doneMatches.length,
+            roundMatchResults: snap.doneMatches.map((m) => ({
+              fixtureId: m.id,
+              pair: `${m.homeName} — ${m.awayName}`,
+              score: `${m.hg}:${m.ag}${m.penScore ? ` (пен. ${m.penScore})` : ""}`,
+              comp: m.compLabel,
+              derby: !!m.derby,
+              coaches: [m.coachHome, m.coachAway].filter(Boolean),
+              scorers: m.scorers.slice(0, 4),
+              topPerformers: m.topPerformers.slice(0, 2),
+              homeKeyPlayers: m.homeKeyPlayers.slice(0, 2),
+              awayKeyPlayers: m.awayKeyPlayers.slice(0, 2),
+            })),
+            ...(isCupFocus
+              ? { cupGroupsOverview: scen.cupGroups.map((g: any) => g.summaryLine), rplLeaderBrief: snap.rplStandingsBrief.slice(0, 3) }
+              : { rplStandingsOverview: snap.rplStandingsBrief.slice(0, 8), rplBottomOverview: snap.rplStandingsBrief.slice(-4) }),
+            upcomingTour: snap.upcomingRoundTitle,
+            theme: theme.dedicationTitle,
+            settledPrevPredictions: settledPrev.slice(0, 14),
+          };
     } else if (actIndex === 1) {
-      contextObj = {
-        focusedTour: roundTitle,
-        focusedComp: fComp,
-        tournamentFocusDirective: snap.focusDirective,
-        isCompleteTour: snap.focusedRound?.isComplete ?? true,
-        playedRoundMatches: snap.doneMatches.map(serializeDoneMatchForPrompt),
-      };
+      contextObj = slotMeta.isForecastOnly
+        ? {
+            upcomingTour: snap.upcomingRoundTitle,
+            focusedComp: fComp,
+            upcomingMatchesToPreview: upFxForSpec.map((m) => ({
+              fixtureId: m.id,
+              pair: `${m.homeName} — ${m.awayName}`,
+              comp: m.compLabel,
+              round: m.round,
+              dateTime: `${m.matchDate} ${m.matchTime}`,
+              derby: m.derby,
+              weather: m.weather,
+              homeCoach: m.homeCoach,
+              awayCoach: m.awayCoach,
+              homeKeyPlayers: m.homeKeyPlayers,
+              awayKeyPlayers: m.awayKeyPlayers,
+              strength: `${m.homeStr} vs ${m.awayStr}`,
+            })),
+          }
+        : {
+            focusedTour: roundTitle,
+            focusedComp: fComp,
+            tournamentFocusDirective: snap.focusDirective,
+            isCompleteTour: snap.focusedRound?.isComplete ?? true,
+            playedRoundMatches: snap.doneMatches.map(serializeDoneMatchForPrompt),
+          };
     } else if (actIndex === 2) {
-      contextObj = {
-        focusedTour: roundTitle,
-        focusedComp: fComp,
-        refereeExpertId: refereeExpert.id,
-        refereeExpertName: refereeExpert.name,
-        officiatingCases: snap.doneMatches.map((m) => ({
-          fixtureId: m.id,
-          pair: `${m.homeName} — ${m.awayName}`,
-          score: `${m.hg}:${m.ag}`,
-          refereeName: m.refereeName || "главный арбитр встречи",
-          varReferee: m.varReferee || "",
-          refereeRating: m.refereeRating,
-          refereeSummary: m.refereeSummary,
-          cards: m.cards,
-          varEpisodes: m.varEpisodes,
-          turningPoint: m.turningPoint,
-          involvedPlayers: [...m.homeKeyPlayers.slice(0, 2), ...m.awayKeyPlayers.slice(0, 2)],
-        })),
-      };
+      contextObj = slotMeta.isForecastOnly
+        ? {
+            upcomingTour: snap.upcomingRoundTitle,
+            refereeExpertId: refereeExpert.id,
+            refereeExpertName: refereeExpert.name,
+            upcomingMatchupsForOfficiatingOutlook: upFxForSpec.map((m) => ({
+              fixtureId: m.id,
+              pair: `${m.homeName} — ${m.awayName}`,
+              comp: m.compLabel,
+              derby: !!m.derby,
+              weather: m.weather || "",
+              involvedStars: [...(m.homeKeyPlayers || []).slice(0, 2), ...(m.awayKeyPlayers || []).slice(0, 2)],
+            })),
+          }
+        : {
+            focusedTour: roundTitle,
+            focusedComp: fComp,
+            refereeExpertId: refereeExpert.id,
+            refereeExpertName: refereeExpert.name,
+            officiatingCases: snap.doneMatches.map((m) => ({
+              fixtureId: m.id,
+              pair: `${m.homeName} — ${m.awayName}`,
+              score: `${m.hg}:${m.ag}`,
+              refereeName: m.refereeName || "главный арбитр встречи",
+              varReferee: m.varReferee || "",
+              refereeRating: m.refereeRating,
+              refereeSummary: m.refereeSummary,
+              cards: m.cards,
+              varEpisodes: m.varEpisodes,
+              turningPoint: m.turningPoint,
+              involvedPlayers: [...m.homeKeyPlayers.slice(0, 2), ...m.awayKeyPlayers.slice(0, 2)],
+            })),
+          };
     } else if (actIndex === 3) {
-      contextObj = {
-        focusedTour: roundTitle,
-        matchInterviewsDigest: snap.doneMatches.slice(0, 5).map((m) => ({
-          fixtureId: m.id,
-          pair: `${m.homeName} — ${m.awayName}`,
-          finalScore: `${m.hg}:${m.ag}`,
-          halftimeScore: m.halftimeScore,
-          preMatch: {
-            home: m.preQuoteHome ? `${m.preCoachHome || m.coachHome || m.homeName}: «${m.preQuoteHome}»` : m.preCoachHome || m.coachHome,
-            away: m.preQuoteAway ? `${m.preCoachAway || m.coachAway || m.awayName}: «${m.preQuoteAway}»` : m.preCoachAway || m.coachAway,
-          },
-          halftimePlayers: {
-            home: m.halftimeQuoteHome ? `${m.htPlayerHome || m.homeKeyPlayers[0] || m.homeName}: «${m.halftimeQuoteHome}»` : m.htPlayerHome || m.homeKeyPlayers[0],
-            away: m.halftimeQuoteAway ? `${m.htPlayerAway || m.awayKeyPlayers[0] || m.awayName}: «${m.halftimeQuoteAway}»` : m.htPlayerAway || m.awayKeyPlayers[0],
-          },
-          postMatch: {
-            home: m.postQuoteHome ? `${m.postCoachHome || m.coachHome || m.homeName}: «${m.postQuoteHome}»` : m.postCoachHome || m.coachHome,
-            away: m.postQuoteAway ? `${m.postCoachAway || m.coachAway || m.awayName}: «${m.postQuoteAway}»` : m.postCoachAway || m.coachAway,
-            motm: m.motm ? `${m.motm}${m.motmMood ? ` (настрой: ${m.motmMood})` : ""}${m.motmQuote ? `: «${m.motmQuote}»` : ""}` : "",
-          },
-          keyPlayersState: [...m.homeKeyPlayers.slice(0, 2), ...m.awayKeyPlayers.slice(0, 2)],
-        })),
-      };
+      contextObj = slotMeta.isForecastOnly
+        ? {
+            upcomingTour: snap.upcomingRoundTitle,
+            preMatchTeamsCondition: upFxForSpec.slice(0, 5).map((m) => ({
+              fixtureId: m.id,
+              pair: `${m.homeName} — ${m.awayName}`,
+              homeCoach: m.homeCoach,
+              awayCoach: m.awayCoach,
+              keyPlayers: [...(m.homeKeyPlayers || []).slice(0, 2), ...(m.awayKeyPlayers || []).slice(0, 2)],
+            })),
+          }
+        : {
+            focusedTour: roundTitle,
+            matchInterviewsDigest: snap.doneMatches.slice(0, 5).map((m) => ({
+              fixtureId: m.id,
+              pair: `${m.homeName} — ${m.awayName}`,
+              finalScore: `${m.hg}:${m.ag}`,
+              halftimeScore: m.halftimeScore,
+              preMatch: {
+                home: m.preQuoteHome ? `${m.preCoachHome || m.coachHome || m.homeName}: «${m.preQuoteHome}»` : m.preCoachHome || m.coachHome,
+                away: m.preQuoteAway ? `${m.preCoachAway || m.coachAway || m.awayName}: «${m.preQuoteAway}»` : m.preCoachAway || m.coachAway,
+              },
+              halftimePlayers: {
+                home: m.halftimeQuoteHome ? `${m.htPlayerHome || m.homeKeyPlayers[0] || m.homeName}: «${m.halftimeQuoteHome}»` : m.htPlayerHome || m.homeKeyPlayers[0],
+                away: m.halftimeQuoteAway ? `${m.htPlayerAway || m.awayKeyPlayers[0] || m.awayName}: «${m.halftimeQuoteAway}»` : m.htPlayerAway || m.awayKeyPlayers[0],
+              },
+              postMatch: {
+                home: m.postQuoteHome ? `${m.postCoachHome || m.coachHome || m.homeName}: «${m.postQuoteHome}»` : m.postCoachHome || m.coachHome,
+                away: m.postQuoteAway ? `${m.postCoachAway || m.coachAway || m.awayName}: «${m.postQuoteAway}»` : m.postCoachAway || m.coachAway,
+                motm: m.motm ? `${m.motm}${m.motmMood ? ` (настрой: ${m.motmMood})` : ""}${m.motmQuote ? `: «${m.motmQuote}»` : ""}` : "",
+              },
+              keyPlayersState: [...m.homeKeyPlayers.slice(0, 2), ...m.awayKeyPlayers.slice(0, 2)],
+            })),
+          };
     } else if (actIndex === 4) {
       contextObj = {
         focusedTour: roundTitle,
@@ -3891,33 +4391,50 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
     const isSupercupFocus = fComp === "supercup";
     const isNationalFocus = fComp === "national" || fComp === "national_u21";
     const act4TournamentInstruction = isCupFocus
-      ? `- ОСОБЫЙ ПРИОРИТЕТ: только что завершился тур КУБКА РОССИИ (ПУТЬ РПЛ)! ~80–85% этого раздела посвяти ИМЕННО раскладам в Кубке России · Путь РПЛ (cupGroups A–D, что нужно каждой команде за оставшиеся 1–2–3 тура для 1-го места / 1/8 Пути РПЛ / избежания вылета по правилам 3/2/1/0 очк. + cupKnockoutUpcoming)!
+      ? `- ОСОБЫЙ ПРИОРИТЕТ: в центре внимания КУБОК РОССИИ (ПУТЬ РПЛ)! ~80–85% этого раздела посвяти ИМЕННО раскладам в Кубке России · Путь РПЛ (cupGroups A–D, что нужно каждой команде за оставшиеся 1–2–3 тура для 1-го места / 1/8 Пути РПЛ / избежания вылета по правилам 3/2/1/0 очк. + cupKnockoutUpcoming)!
 - РПЛ (rplBriefContext) упоминай только коротким фоном в 1–2 фразах (кто сейчас в тонусе в чемпионате), не перетягивай главный фокус с Кубка!`
       : isSupercupFocus
-        ? `- ОСОБЫЙ ПРИОРИТЕТ: только что состоялся СУПЕРКУБОК РОССИИ! Разбери, что эта битва за трофей означает для расстановки сил в РПЛ (rplTop, rplTitleContenders) и готовности фаворитов к сезону.`
+        ? `- ОСОБЫЙ ПРИОРИТЕТ: в центре внимания СУПЕРКУБОК РОССИИ! Разбери, что этот трофей означает для расстановки сил в РПЛ (rplTop, rplTitleContenders) и готовности фаворитов к сезону.`
         : isNationalFocus
-          ? `- ОСОБЫЙ ПРИОРИТЕТ: только что прошёл матч ${snap.focusedCompLabel}! ~80% внимания — на оценке обоймы сборной, форме вызванных игроков, ближайших матчах (nationalMainNext / nationalU21Next) и том, кто из лидеров РПЛ (topScorers) стучится в состав.`
-          : `- ОСОБЫЙ ПРИОРИТЕТ: только что завершился тур РПЛ! ~80–85% этого раздела посвяти ИМЕННО раскладам и таблице РПЛ (rplTitleContenders — кто сколько очков должен набрать и с кем играет, rplRelegationBattle — борьба за стыки 13–14 и спасение от 15–16, ключевые игроки и тренеры клубов РПЛ)!
+          ? `- ОСОБЫЙ ПРИОРИТЕТ: в фокусе ${snap.focusedCompLabel}! ~80% внимания — на оценке обоймы сборной, форме вызванных игроков, ближайших матчах (nationalMainNext / nationalU21Next) и том, кто из лидеров РПЛ (topScorers) стучится в состав.`
+          : `- ОСОБЫЙ ПРИОРИТЕТ: в центре внимания РПЛ! ~80–85% этого раздела посвяти ИМЕННО раскладам и таблице РПЛ (rplTitleContenders — кто сколько очков должен набрать и с кем играет, rplRelegationBattle — борьба за стыки 13–14 и спасение от 15–16, ключевые игроки и тренеры клубов РПЛ)!
 - Кубок России · Путь РПЛ (cupSummaryBrief) затронь лишь 1–2 короткими репликами для общего фона, НЕ уводи фокус с РПЛ!`;
 
-    const tourInstruction =
-      actIndex === 0
-        ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик (${snap.focusDirective}). ОБЯЗАТЕЛЬНАЯ ПОСЛЕДОВАТЕЛЬНОСТЬ ОТКРЫТИЯ ПРОГРАММЫ «${slotMeta.showBrand}» (без единого повтора мыслей или фраз!):
+    const tourInstruction = slotMeta.isForecastOnly
+      ? (actIndex === 0
+          ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик для предматчевой программы «${slotMeta.showBrand}». ОБЯЗАТЕЛЬНАЯ ПОСЛЕДОВАТЕЛЬНОСТЬ ОТКРЫТИЯ:
+(1) ПРИВЕТСТВИЕ И СТУДИЯ: ${experts[0]?.name || "Георгий Черданцев"} (speakerId: "${experts[0]?.id || "cherdantsev"}") приветствует зрителей в студии канала «ТВ» на программе «${slotMeta.showBrand}» перед туром «${snap.upcomingRoundTitle}»;
+(2) ПРЕДСТАВЛЕНИЕ ВСЕХ УЧАСТНИКОВ: ведущий называет каждого из participantsToIntroduce (${allParticipantNames}) включая судейского эксперта ${refereeExpert.name}, каждый участник за столом (${panelNames}) даёт короткое живое приветствие;
+(3) АНОНС ПРЕДСТОЯЩЕГО ТУРА И ТАБЛИЦЫ: краткий обзор пар из upcomingFixturesAgenda и турнирной интриги (rplStandingsOverview / cupGroupsOverview) БЕЗ выдуманных счётов;
+(4) ПРОШЛЫЕ ПРОГНОЗЫ И ЗАТРАВКА: проверьте settledPrevPredictions и запустите дискуссию, кто из лидеров может оступиться в ближайшем туре.`
+          : actIndex === 1
+            ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик. Разбери ПОСЛЕДОВАТЕЛЬНО, матч за матчем, каждую предстоящую встречу из upcomingMatchesToPreview («${snap.upcomingRoundTitle}», всегда указывай focusFixtureId). Сравни тренерские подходы (homeCoach vs awayCoach), сильные зоны команд, конкретных лидеров (homeKeyPlayers/awayKeyPlayers), влияние дерби и погоды, вероятные ключевые дуэли на поле.`
+            : actIndex === 2
+              ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик. Подключается бывший арбитр ФИФА ${refereeExpert.name} (speakerId: "${refereeExpert.id}"). Разберите с ним upcomingMatchupsForOfficiatingOutlook — какие предстоящие пары обещают максимальный градус единоборств, риск жёлтых/красных карточек, стандарты, провокации и работу VAR.`
+              : actIndex === 3
+                ? `СТРОГОЕ ОГРАНИЧЕНИЕ ПО ОБЪЁМУ: сгенерируй от ${minL} до ${maxL} коротких реплик, СУММАРНО НА ВЕСЬ РАЗДЕЛ СТРОГО 50–70 СЛОВ! Компактный предматчевый срез готовности штабов и ключевых игроков из preMatchTeamsCondition.`
+                : actIndex === 4
+                  ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик. Подробный разговор о том, как предстоящий тур повлияет на таблицы и расклады:
+${act4TournamentInstruction}
+- Затем перейди к гонке бомбардиров (topScorers), трансферам и обойме сборной России.`
+                  : `Сгенерируй от ${minL} до ${maxL} уникальных реплик. Развёрнутая кульминация программы «${slotMeta.showBrand}»: ПО КАЖДОМУ МАТЧУ из upcomingFixturesForecasts КАЖДЫЙ ИЗ ${experts.length} ЭКСПЕРТОВ озвучивает свой прогноз (обязательно указывай predictionId конкретного прогноза этого эксперта и focusFixtureId): острые споры о счётах, аргументы по игрокам и финальное прощание со зрителями перед стартовыми свистками.`)
+      : (actIndex === 0
+          ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик (${snap.focusDirective}). ОБЯЗАТЕЛЬНАЯ ПОСЛЕДОВАТЕЛЬНОСТЬ ОТКРЫТИЯ ПРОГРАММЫ «${slotMeta.showBrand}» (без единого повтора мыслей или фраз!):
 (1) ПРИВЕТСТВИЕ И МЕСТО ДЕЙСТВИЯ: ${experts[0]?.name || "Георгий Черданцев"} (speakerId: "${experts[0]?.id || "cherdantsev"}") тепло приветствует зрителей (${slotMeta.isNight ? "прямой ночной эфир" : "живой эфир"}) и рассказывает, где все находятся (футбольная студия канала «ТВ», программа «${slotMeta.showBrand}»);
 (2) ПРЕДСТАВЛЕНИЕ ВСЕХ УЧАСТНИКОВ: далее ведущий называет себя и поимённо представляет КАЖДОГО участника из participantsToIntroduce (${allParticipantNames}) — включая судейского эксперта ${refereeExpert.name}, который подключится позже, — а каждый эксперт за столом (${panelNames}) отвечает короткой живой репликой в своём характере (topicTag «Приветствие и студия» / «Представление участников»);
 (3) КОРОТКИЙ ОБЗОР ТУРА И ТАБЛИЦЫ ПЕРЕД ДИСКУССИЕЙ (ОБЯЗАТЕЛЬНО ДО АНАЛИЗА И СПОРОВ!): в 2–4 ёмких живых репликах (topicTag «Обзор тура и таблицы») ведущий или Дмитрий Шнякин кратко подводит черту под ${roundTitle}: что ${isSupercupFocus || isNationalFocus ? `матч «${snap.focusedCompLabel}» завершился` : `тур ${snap.focusedCompLabel} завершился`}, коротко и чётко озвучивает результаты сыгранных игр (с фамилиями авторов голов и героев из scorers / topPerformers) и актуальный турнирный контекст (${isCupFocus ? "cupGroupsOverview" : "rplStandingsOverview"}) — главное НЕ повторять эту сводку позже!;
 (4) ДИСКУССИЯ И ПРОШЛЫЕ ПРОГНОЗЫ: и только ПОСЛЕ этого обзора студия идёт в эмоциональную дискуссию по ${snap.focusedCompLabel} с фамилиями игроков и тренеров, разбор прошлых прогнозов и мостик к первому матчу.`
-        : actIndex === 1
-          ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик (${snap.focusDirective}). Разбери ПОСЛЕДОВАТЕЛЬНО, матч за матчем, каждую игру из playedRoundMatches («${roundTitle}», всегда указывай focusFixtureId). Обязательно акцентируй внимание на КОНКРЕТНЫХ футболистах и тренерах из scorers, topPerformers, lowPerformers, substitutions, homeKeyPlayers, awayKeyPlayers, coaches, motm!${isCupFocus ? " Подчеркни кубковую специфику (ротация, цена ошибки в группе/плей-офф, очки 3/2/1/0, серии пенальти)." : isSupercupFocus ? " Подчеркни статус матча за трофей (цена единственной ошибки, нерв финала, готовность лидеров)." : isNationalFocus ? " Подчеркни специфику матча сборной (связки игроков из разных клубов, проверка новичков, тренерский штаб сборной)." : ""} ПО КАЖДОМУ МАТЧУ ОБЯЗАТЕЛЬНЫ ВСЕ 4 ЭТАПА (глубоко, БЕЗ ПОВТОРОВ фраз и без пересказа счёта по второму кругу!): (1) впечатления и нерв матча; (2) тактический анализ, замены и персоналии; (3) ключевые и переломные эпизоды; (4) выводы и плавная связка к следующему матчу (в конце — мостик к судейству).`
-          : actIndex === 2
-            ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик. Полноценное включение судейского эксперта Сергея Лапочкина (speakerId: "${refereeExpert.id}"). Участники студии жестко и эмоционально разбирают с ним конкретные карточки, пенальти, VAR и оценки арбитров из officiatingCases (указывай фамилии арбитров, участников фолов и споров из involvedPlayers), а Лапочкин подробно и спокойно разбирает методику, механику контакта, APP и протокол VAR. Без повторов уже сказанных тезисов! Заверши переходом к интервью тренеров и футболистов.`
-            : actIndex === 3
-              ? `СТРОГОЕ ОГРАНИЧЕНИЕ ПО ОБЪЁМУ: сгенерируй от ${minL} до ${maxL} коротких реплик, СУММАРНО НА ВЕСЬ РАЗДЕЛ СТРОГО 50–70 СЛОВ (не более 70 слов во всех репликах этого блока вместе!). Компактный, ёмкий разбор интервью главных тренеров и футболистов ДО матча (preMatch — ожидания), ВО ВРЕМЯ перерыва (halftimePlayers — эмоции и свежесть/усталость игроков) и ПОСЛЕ матча (postMatch / motm) из matchInterviewsDigest: назови конкретные фамилии тренеров и футболистов, коротко оцени их слова, ожидания и текущее состояние футболистов.`
-              : actIndex === 4
-                ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик. Подробный разговор о таблицах и КОНКРЕТНЫХ РАСКЛАДАХ (используй точные цифры и фамилии лидеров, не выдумывай очки!):
+          : actIndex === 1
+            ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик (${snap.focusDirective}). Разбери ПОСЛЕДОВАТЕЛЬНО, матч за матчем, каждую игру из playedRoundMatches («${roundTitle}», всегда указывай focusFixtureId). Обязательно акцентируй внимание на КОНКРЕТНЫХ футболистах и тренерах из scorers, topPerformers, lowPerformers, substitutions, homeKeyPlayers, awayKeyPlayers, coaches, motm!${isCupFocus ? " Подчеркни кубковую специфику (ротация, цена ошибки в группе/плей-офф, очки 3/2/1/0, серии пенальти)." : isSupercupFocus ? " Подчеркни статус матча за трофей (цена единственной ошибки, нерв финала, готовность лидеров)." : isNationalFocus ? " Подчеркни специфику матча сборной (связки игроков из разных клубов, проверка новичков, тренерский штаб сборной)." : ""} ПО КАЖДОМУ МАТЧУ ОБЯЗАТЕЛЬНЫ ВСЕ 4 ЭТАПА (глубоко, БЕЗ ПОВТОРОВ фраз и без пересказа счёта по второму кругу!): (1) впечатления и нерв матча; (2) тактический анализ, замены и персоналии; (3) ключевые и переломные эпизоды; (4) выводы и плавная связка к следующему матчу (в конце — мостик к судейству).`
+            : actIndex === 2
+              ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик. Полноценное включение судейского эксперта Сергея Лапочкина (speakerId: "${refereeExpert.id}"). Участники студии жестко и эмоционально разбирают с ним конкретные карточки, пенальти, VAR и оценки арбитров из officiatingCases (указывай фамилии арбитров, участников фолов и споров из involvedPlayers), а Лапочкин подробно и спокойно разбирает методику, механику контакта, APP и протокол VAR. Без повторов уже сказанных тезисов! Заверши переходом к интервью тренеров и футболистов.`
+              : actIndex === 3
+                ? `СТРОГОЕ ОГРАНИЧЕНИЕ ПО ОБЪЁМУ: сгенерируй от ${minL} до ${maxL} коротких реплик, СУММАРНО НА ВЕСЬ РАЗДЕЛ СТРОГО 50–70 СЛОВ (не более 70 слов во всех репликах этого блока вместе!). Компактный, ёмкий разбор интервью главных тренеров и футболистов ДО матча (preMatch — ожидания), ВО ВРЕМЯ перерыва (halftimePlayers — эмоции и свежесть/усталость игроков) и ПОСЛЕ матча (postMatch / motm) из matchInterviewsDigest: назови конкретные фамилии тренеров и футболистов, коротко оцени их слова, ожидания и текущее состояние футболистов.`
+                : actIndex === 4
+                  ? `Сгенерируй от ${minL} до ${maxL} уникальных реплик. Подробный разговор о таблицах и КОНКРЕТНЫХ РАСКЛАДАХ (используй точные цифры и фамилии лидеров, не выдумывай очки!):
 ${act4TournamentInstruction}
 - Затем органично перейди к гонке бомбардиров (фамилии из topScorers), трансферам/зарубежным предложениям и сборной России (U21). Никаких повторов уже звучавших фраз и мыслей!`
-                : `Сгенерируй от ${minL} до ${maxL} уникальных реплик (${snap.focusDirective}). Развёрнутое обсуждение афиши ${snap.upcomingRoundTitle} (турнирные расклады из keyStakesForNextRound, дерби, погода, тренеры и лидеры клубов из homeKeyPlayers/awayKeyPlayers), затем ПО КАЖДОМУ МАТЧУ из upcomingFixturesForecasts КАЖДЫЙ ИЗ ${experts.length} ЭКСПЕРТОВ озвучивает свой прогноз (обязательно указывай predictionId конкретного прогноза этого эксперта и focusFixtureId): эксперты спорят о счётах друг друга, упоминают конкретных футболистов (кто забьёт, кто закроет фланг, вратарей), защищают свой сценарий и реагируют на коллег! Никаких шаблонных повторов между матчами и без упоминания ставок/денег. Заверши живым финалом программы.`;
+                  : `Сгенерируй от ${minL} до ${maxL} уникальных реплик (${snap.focusDirective}). Развёрнутое обсуждение афиши ${snap.upcomingRoundTitle} (турнирные расклады из keyStakesForNextRound, дерби, погода, тренеры и лидеры клубов из homeKeyPlayers/awayKeyPlayers), затем ПО КАЖДОМУ МАТЧУ из upcomingFixturesForecasts КАЖДЫЙ ИЗ ${experts.length} ЭКСПЕРТОВ озвучивает свой прогноз (обязательно указывай predictionId конкретного прогноза этого эксперта и focusFixtureId): эксперты спорят о счётах друг друга, упоминают конкретных футболистов (кто забьёт, кто закроет фланг, вратарей), защищают свой сценарий и реагируют на коллег! Никаких шаблонных повторов между матчами и без упоминания ставок/денег. Заверши живым финалом программы.`);
 
     return { aDef, contextObj, tourInstruction, minL, maxL };
   }
@@ -3985,12 +4502,16 @@ ${act4TournamentInstruction}
       .map((p) => `- ${p.id} (${p.name}): ${p.specialty}. Манера речи и характер: ${p.speechStyle}`)
       .join("\n");
     const bpInfo = buildBlueprintContextAndInstructions(episodeNumber, dateStr, experts, snap, slotMeta);
-    const quotas = computeActTargetQuotas(snap.doneMatches.length);
+    const actDefs = getActDefsForSlot(slotMeta.slotType);
+    const quotas = computeActTargetQuotas(snap.doneMatches.length, slotMeta.isForecastOnly);
     const doneCount = snap.doneMatches.length;
+    const upCount = (snap.todayMatches.length ? snap.todayMatches : snap.upcomingMatches).length;
     const act0Target = Math.min(38, quotas[0] || 32);
-    const act1Target = doneCount <= 0
-      ? quotas[1]
-      : Math.min(108, Math.max(52, doneCount * (doneCount <= 2 ? 22 : doneCount <= 4 ? 16 : 13)));
+    const act1Target = slotMeta.isForecastOnly
+      ? Math.min(108, Math.max(52, upCount * 14 || quotas[1]))
+      : doneCount <= 0
+        ? quotas[1]
+        : Math.min(108, Math.max(52, doneCount * (doneCount <= 2 ? 22 : doneCount <= 4 ? 16 : 13)));
 
     const spec0 = buildActPromptSpec(
       0,
@@ -4020,8 +4541,8 @@ ${act4TournamentInstruction}
 РЕЖИМ ПАКЕТНОЙ ГЕНЕРАЦИИ №1 ИЗ 2 (3 БЛОКА В ОДНОМ JSON-ОТВЕТЕ):
 Ты формируешь сразу первую половину выпуска №${episodeNumber}:
 1) "blueprint" — афиша программы (СТРОГО без спойлеров счёта!) и полная матрица прогнозов экспертов.
-2) "act0" — Раздел 1/${ACT_DEFS.length}: «${spec0.aDef.title}».
-3) "act1" — Раздел 2/${ACT_DEFS.length}: «${spec1.aDef.title}».
+2) "act0" — Раздел 1/${actDefs.length}: «${spec0.aDef.title}».
+3) "act1" — Раздел 2/${actDefs.length}: «${spec1.aDef.title}».
 НИКАКИХ повторов между act0 и act1!`;
 
     const prompt = `Сгенерируй ЗАХОД 1 (3 блока) выпуска №${episodeNumber} (${dateStr}, «${slotMeta.showBrand}»):
@@ -4034,19 +4555,20 @@ ${JSON.stringify(bpInfo.blueprintData)}
 Участники студии для реплик act0 и act1 (используй ТОЛЬКО их speakerId, КРОМЕ ${refereeExpert.id} — в act0 ведущий лишь представляет его как гостя, а подключается он только в следующем заходе в судейском разделе act2!):
 ${castProfiles}
 
-=== БЛОК 2: act0 (Раздел 1/${ACT_DEFS.length}: «${spec0.aDef.title}») ===
+=== БЛОК 2: act0 (Раздел 1/${actDefs.length}: «${spec0.aDef.title}») ===
 ЦЕЛЕВОЙ ОБЪЁМ act0: от ${spec0.minL} до ${spec0.maxL} абсолютно УНИКАЛЬНЫХ реплик.
 Задача для act0:
 - ${spec0.tourInstruction}
-- В конце act0 сделай живой мостик к подробному разбору первого матча тура в act1.
+- В конце act0 сделай живой мостик к ${slotMeta.isForecastOnly ? "разбору предстоящих пар в act1" : "подробному разбору первого матча тура в act1"}.
 Данные для act0:
 ${JSON.stringify(spec0.contextObj)}
 
-=== БЛОК 3: act1 (Раздел 2/${ACT_DEFS.length}: «${spec1.aDef.title}») ===
+=== БЛОК 3: act1 (Раздел 2/${actDefs.length}: «${spec1.aDef.title}») ===
 ЦЕЛЕВОЙ ОБЪЁМ act1: от ${spec1.minL} до ${spec1.maxL} абсолютно УНИКАЛЬНЫХ реплик.
 ВАЖНО для act1: плавно продолжай эфир сразу после act0 (без повторного приветствия и без пересказа общих цифр из act0!), общаются только студийные эксперты (${experts.map((e) => e.id).join(", ")}), БЕЗ ${refereeExpert.id}.
-Разбери ПОСЛЕДОВАТЕЛЬНО КАЖДЫЙ матч из playedRoundMatches (все ${doneCount} встреч, обязательно указывай focusFixtureId и topicTag с парой команд).
-По каждому матчу выдерживай 4 шага: (1) живые впечатления, (2) тактика/статистика/замены/персоналии с реальными фамилиями, (3) переломный момент (turningPoint) и ключевые эпизоды, (4) вывод и плавный мостик. В конце act1 — естественный переход к спорным судейским решениям и подключению ${refereeExpert.name}.
+${slotMeta.isForecastOnly
+  ? `Разбери ПОСЛЕДОВАТЕЛЬНО КАЖДУЮ предстоящую игру из upcomingMatchesToPreview (все ${upCount} встреч, обязательно указывай focusFixtureId и topicTag с парой команд). Сравни тренеров, лидеров и тактические сценарии. В конце act1 — плавный переход к ожиданию жёсткой борьбы и подключению ${refereeExpert.name}.`
+  : `Разбери ПОСЛЕДОВАТЕЛЬНО КАЖДЫЙ матч из playedRoundMatches (все ${doneCount} встреч, обязательно указывай focusFixtureId и topicTag с парой команд). По каждому матчу выдерживай 4 шага: (1) живые впечатления, (2) тактика/статистика/замены/персоналии с реальными фамилиями, (3) переломный момент (turningPoint) и ключевые эпизоды, (4) вывод и плавный мостик. В конце act1 — естественный переход к спорным судейским решениям и подключению ${refereeExpert.name}.`}
 Данные для act1:
 ${JSON.stringify(spec1.contextObj)}
 
@@ -4133,7 +4655,8 @@ ${JSON.stringify(spec1.contextObj)}
       .map((p) => `- ${p.id} (${p.name}): ${p.specialty}. Манера речи и характер: ${p.speechStyle}`)
       .join("\n");
 
-    const quotas = computeActTargetQuotas(snap.doneMatches.length);
+    const actDefs = getActDefsForSlot(slotMeta.slotType);
+    const quotas = computeActTargetQuotas(snap.doneMatches.length, slotMeta.isForecastOnly);
     const act2Target = Math.min(44, Math.max(30, quotas[2] || 40));
     const act4Target = Math.min(48, Math.max(32, quotas[4] || 42));
     const act5Target = Math.min(58, Math.max(34, predictions.length + 8, quotas[5] || 42));
@@ -4148,17 +4671,17 @@ ${JSON.stringify(spec1.contextObj)}
 
 РЕЖИМ ПАКЕТНОЙ ГЕНЕРАЦИИ №2 ИЗ 2 (4 БЛОКА В ОДНОМ JSON-ОТВЕТЕ):
 Ты завершаешь выпуск четырьмя последовательными разделами сразу после Раздела 2 (act1) без единого повтора уже сказанного:
-1) "act2" — Раздел 3/${ACT_DEFS.length}: «${spec2.aDef.title}» (подключается ${refereeExpert.name}).
-2) "act3" — Раздел 4/${ACT_DEFS.length}: «${spec3.aDef.title}» (КОРОТКИЙ блок: СТРОГО 50–70 слов суммарно, 3–5 ёмких реплик!).
-3) "act4" — Раздел 5/${ACT_DEFS.length}: «${spec4.aDef.title}».
-4) "act5" — Раздел 6/${ACT_DEFS.length}: «${spec5.aDef.title}» (превью следующего тура + озвучка и обсуждение всех прогнозов с точным predictionId и focusFixtureId).`;
+1) "act2" — Раздел 3/${actDefs.length}: «${spec2.aDef.title}» (подключается ${refereeExpert.name}).
+2) "act3" — Раздел 4/${actDefs.length}: «${spec3.aDef.title}» (КОРОТКИЙ блок: СТРОГО 50–70 слов суммарно, 3–5 ёмких реплик!).
+3) "act4" — Раздел 5/${actDefs.length}: «${spec4.aDef.title}».
+4) "act5" — Раздел 6/${actDefs.length}: «${spec5.aDef.title}» (превью следующего тура + озвучка и обсуждение всех прогнозов с точным predictionId и focusFixtureId).`;
 
     const prompt = `Сгенерируй ЗАХОД 2 (4 блока) — вторую половину и финал выпуска в студии «${slotMeta.showBrand}»:
 
 Участники студии (используй ТОЛЬКО их speakerId):
 ${castProfiles}
 ${continuityBlock}
-=== БЛОК 4: act2 (Раздел 3/${ACT_DEFS.length}: «${spec2.aDef.title}») ===
+=== БЛОК 4: act2 (Раздел 3/${actDefs.length}: «${spec2.aDef.title}») ===
 ЦЕЛЕВОЙ ОБЪЁМ act2: от ${spec2.minL} до ${spec2.maxL} уникальных реплик.
 Органично продолжи разговор прямо с финальной реплики act1: подключается судейский эксперт ${refereeExpert.name} (speakerId: "${refereeExpert.id}").
 Задача для act2:
@@ -4166,22 +4689,22 @@ ${continuityBlock}
 Данные для act2:
 ${JSON.stringify(spec2.contextObj)}
 
-=== БЛОК 5: act3 (Раздел 4/${ACT_DEFS.length}: «${spec3.aDef.title}») ===
+=== БЛОК 5: act3 (Раздел 4/${actDefs.length}: «${spec3.aDef.title}») ===
 СТРОГИЙ ЛИМИТ ОБЪЁМА act3: 3–5 коротких реплик, СУММАРНО 50–70 СЛОВ НА ВЕСЬ БЛОК act3 (не длиннее 70 слов!).
 Задача для act3:
 - ${spec3.tourInstruction}
 Данные для act3:
 ${JSON.stringify(spec3.contextObj)}
 
-=== БЛОК 6: act4 (Раздел 5/${ACT_DEFS.length}: «${spec4.aDef.title}») ===
+=== БЛОК 6: act4 (Раздел 5/${actDefs.length}: «${spec4.aDef.title}») ===
 ЦЕЛЕВОЙ ОБЪЁМ act4: от ${spec4.minL} до ${spec4.maxL} уникальных реплик.
-Органично подхвати тему после короткого блока интервью и перейди к турнирным раскладам, таблице, снайперам, трансферам и сборной.
+Органично подхвати тему после короткого блока и перейди к турнирным раскладам, таблице, снайперам, трансферам и сборной.
 Задача для act4:
 - ${spec4.tourInstruction}
 Данные для act4:
 ${JSON.stringify(spec4.contextObj)}
 
-=== БЛОК 7: act5 (Раздел 6/${ACT_DEFS.length}: «${spec5.aDef.title}») ===
+=== БЛОК 7: act5 (Раздел 6/${actDefs.length}: «${spec5.aDef.title}») ===
 ЦЕЛЕВОЙ ОБЪЁМ act5: от ${spec5.minL} до ${spec5.maxL} уникальных реплик.
 Плавно перейди от таблиц к афише грядущего тура и спору вокруг прогнозов.
 Задача для act5:
@@ -4240,16 +4763,43 @@ ${JSON.stringify(spec5.contextObj)}
   async function renderShowPosterPng(episode: MatchTvEpisode): Promise<Buffer | undefined> {
     if (!ctx.renderSvgToPngBuffer) return undefined;
     const th = episode.theme;
-    const roundTitle = episode.focusedRound?.displayTitle || "Минувший тур";
-    const matchPairs = (episode.focusedRound?.matchPairs || []).slice(0, 4);
-    const extraPairsCount = Math.max(0, (episode.focusedRound?.matchPairs?.length || 0) - matchPairs.length);
+    const isForecastOnly = episode.slotType === "night_forecast";
+    const roundTitle = isForecastOnly
+      ? (episode.upcomingRoundTitle || "Ближайший тур")
+      : (episode.focusedRound?.displayTitle || "Минувший тур");
+    const rawForecastPairs = isForecastOnly
+      ? (episode.todayMatchesPreview || []).map((m) => {
+          const pts = String(m.pair || "").split(/\s+[—–-]\s+/);
+          return {
+            fixtureId: m.id,
+            homeId: "",
+            awayId: "",
+            homeName: pts[0] || m.pair || "Хозяева",
+            awayName: pts[1] || "Гости",
+            compLabel: m.compLabel,
+            round: m.round,
+            derby: false,
+          };
+        })
+      : [];
+    const sourcePairs = isForecastOnly && rawForecastPairs.length
+      ? rawForecastPairs
+      : (episode.focusedRound?.matchPairs || []);
+    const matchPairs = sourcePairs.slice(0, 4);
+    const extraPairsCount = Math.max(0, sourcePairs.length - matchPairs.length);
     const agenda = (episode.posterAgenda && episode.posterAgenda.length
       ? episode.posterAgenda
       : episode.acts.slice(0, 5).map((a, i) => `0${i + 1}. ${a.title}`)
     ).slice(0, 5);
 
     const bgArtworkUri = loadPosterArtworkDataUri(th.id, episode.slotType);
-    const brandUpper = (episode.showBrand || (episode.slotType === "daytime" ? "ДНЕВНОЙ РАЗБОР" : "НОЧНОЙ РАЗБОР")).toUpperCase();
+    const brandDefault =
+      episode.slotType === "night_forecast"
+        ? "НОЧНОЙ ПРОГНОЗ"
+        : episode.slotType === "daytime"
+          ? "ДНЕВНОЙ РАЗБОР"
+          : "НОЧНОЙ РАЗБОР";
+    const brandUpper = (episode.showBrand || brandDefault).toUpperCase();
 
     const pairVisuals = await Promise.all(
       matchPairs.map(async (m) => {
@@ -4306,7 +4856,7 @@ ${JSON.stringify(spec5.contextObj)}
     }).join("");
 
     const extraPairsNote = extraPairsCount > 0
-      ? `<text x="60" y="572" fill="#e2e8f0" font-size="12.5" font-weight="700" font-family="Liberation Sans">+ ещё ${extraPairsCount} матч(а) этого тура прозвучат в полном разборе студии</text>`
+      ? `<text x="60" y="572" fill="#e2e8f0" font-size="12.5" font-weight="700" font-family="Liberation Sans">+ ещё ${extraPairsCount} матч(а) этого тура прозвучат в полном эфире студии</text>`
       : "";
 
     // Правая колонка афиши: ПРОГРАММА ВЫПУСКА (с нумерацией и цветовой полосой)
@@ -4376,7 +4926,7 @@ ${JSON.stringify(spec5.contextObj)}
   <text x="180" y="53" text-anchor="middle" fill="#ffffff" font-size="14" font-weight="800" font-family="Liberation Sans">ТВ · АФИША ПРОГРАММЫ</text>
 
   <rect x="312" y="30" width="210" height="36" rx="7" fill="rgba(8,14,28,0.82)" stroke="${th.accentSecondary}" stroke-width="1.6"/>
-  <text x="417" y="53" text-anchor="middle" fill="#fde047" font-size="14" font-weight="800" font-family="Liberation Sans">СТУДИЙНЫЙ ЭФИР</text>
+  <text x="417" y="53" text-anchor="middle" fill="#fde047" font-size="14" font-weight="800" font-family="Liberation Sans">${isForecastOnly ? "ПРЕДМАТЧЕВЫЙ ПРОГНОЗ" : "СТУДИЙНЫЙ ЭФИР"}</text>
 
   <text x="1140" y="53" text-anchor="end" fill="#f8fafc" font-size="15.5" font-weight="700" font-family="Liberation Sans">ВЫПУСК №${episode.episodeNumber} · ${ctx.esc(episode.dateLabelRu)}</text>
 
@@ -4393,8 +4943,8 @@ ${JSON.stringify(spec5.contextObj)}
   ${castChips}
 
   <!-- Левая секция: пары тура -->
-  <text x="60" y="349" fill="#fde047" font-size="13.5" font-weight="800" font-family="Liberation Sans">МАТЧИ ТУРА В РАЗБОРЕ (${episode.focusedRound?.playedCount || matchPairs.length})</text>
-  ${matchAnnouncementCards || `<rect x="60" y="368" width="530" height="44" rx="10" fill="rgba(8,14,28,0.84)" stroke="rgba(255,255,255,0.16)"/><text x="80" y="395" fill="#e2e8f0" font-size="14" font-weight="600" font-family="Liberation Sans">Большой разбор всех игр, ярких эпизодов и раскладов тура</text>`}
+  <text x="60" y="349" fill="#fde047" font-size="13.5" font-weight="800" font-family="Liberation Sans">${isForecastOnly ? "МАТЧИ В ПРОГНОЗЕ" : "МАТЧИ ТУРА В РАЗБОРЕ"} (${isForecastOnly ? sourcePairs.length : (episode.focusedRound?.playedCount || matchPairs.length)})</text>
+  ${matchAnnouncementCards || `<rect x="60" y="368" width="530" height="44" rx="10" fill="rgba(8,14,28,0.84)" stroke="rgba(255,255,255,0.16)"/><text x="80" y="395" fill="#e2e8f0" font-size="14" font-weight="600" font-family="Liberation Sans">${isForecastOnly ? "Предматчевый анализ пар и прогнозы экспертов на ближайший тур" : "Большой разбор всех игр, ярких эпизодов и раскладов тура"}</text>`}
   ${extraPairsNote}
 
   <!-- Правая секция: стеклянная карточка программы -->
@@ -4405,21 +4955,33 @@ ${JSON.stringify(spec5.contextObj)}
   <!-- Нижний эфирный баннер -->
   <rect x="60" y="590" width="1080" height="54" rx="11" fill="rgba(6,10,22,0.92)" stroke="url(#accentBar)" stroke-width="1.5"/>
   <rect x="60" y="590" width="8" height="54" rx="4" fill="${th.accentPrimary}"/>
-  <text x="86" y="623" fill="#ffffff" font-size="16" font-weight="700" font-family="Liberation Sans">ПОЛНЫЙ РАЗБОР ТУРА · КЛЮЧЕВЫЕ МОМЕНТЫ И ПРОГНОЗЫ ЭКСПЕРТОВ БЕЗ СПОЙЛЕРОВ</text>
+  <text x="86" y="623" fill="#ffffff" font-size="16" font-weight="700" font-family="Liberation Sans">${isForecastOnly ? "БОЛЬШОЙ ПРЕДМАТЧЕВЫЙ РАЗБОР · ПРОГНОЗЫ ЭКСПЕРТОВ И РАСКЛАДЫ ТУРА" : "ПОЛНЫЙ РАЗБОР ТУРА · КЛЮЧЕВЫЕ МОМЕНТЫ И ПРОГНОЗЫ ЭКСПЕРТОВ БЕЗ СПОЙЛЕРОВ"}</text>
 </svg>`;
 
     return await ctx.renderSvgToPngBuffer(svg, 1800);
   }
 
+  function resolveEpisodeBrandName(episode: MatchTvEpisode): string {
+    if (episode.showBrand) return episode.showBrand;
+    if (episode.slotType === "night_forecast") return "Ночной прогноз";
+    if (episode.slotType === "daytime") return "Дневной разбор";
+    return "Ночной разбор";
+  }
+
   function buildPosterPreviewTelegramHtml(episode: MatchTvEpisode): string {
-    const roundTitle = episode.focusedRound?.displayTitle || "сыгранного тура";
-    const brandName = episode.showBrand || (episode.slotType === "daytime" ? "Дневной разбор" : "Ночной разбор");
+    const isForecastOnly = episode.slotType === "night_forecast";
+    const roundTitle = isForecastOnly
+      ? (episode.upcomingRoundTitle || "Ближайший тур")
+      : (episode.focusedRound?.displayTitle || "сыгранного тура");
+    const brandName = resolveEpisodeBrandName(episode);
     const lines: string[] = [
       `🎬 <b>АФИША ПРОГРАММЫ «ТВ» (Выпуск №${episode.episodeNumber})</b>`,
       `📺 <b>«${ctx.esc(brandName)}»: ${ctx.esc(stripPosterSpoilers(episode.theme.dedicationTitle))}</b>`,
       `<i>${ctx.esc(stripPosterSpoilers(episode.theme.dedicationSubtitle))}</i>`,
       "",
-      `🏆 <b>Тур в разборе:</b> ${ctx.esc(roundTitle)} (${episode.focusedRound?.playedCount || 0} матчей)`,
+      isForecastOnly
+        ? `📅 <b>Тур в прогнозе:</b> ${ctx.esc(roundTitle)}`
+        : `🏆 <b>Тур в разборе:</b> ${ctx.esc(roundTitle)} (${episode.focusedRound?.playedCount || 0} матчей)`,
       `🎙 <b>В студии:</b> ${ctx.esc(episode.cast.map((c) => c.name).join(", "))}`,
       "",
       `📌 <b>В программе выпуска (без спойлеров):</b>`,
@@ -4427,15 +4989,15 @@ ${JSON.stringify(spec5.contextObj)}
     for (const ag of (episode.posterAgenda || []).slice(0, 5)) {
       lines.push(`• ${ctx.esc(stripPosterSpoilers(ag))}`);
     }
-    if (episode.focusedRound?.matchPairs?.length) {
+    if (!isForecastOnly && episode.focusedRound?.matchPairs?.length) {
       lines.push("", `⚽ <b>Пары тура в разборе:</b>`);
       for (const mp of episode.focusedRound.matchPairs.slice(0, 6)) {
         lines.push(`• ${ctx.esc(mp.homeName)} — ${ctx.esc(mp.awayName)}`);
       }
     }
     if (episode.todayMatchesPreview.length) {
-      lines.push("", `📅 <b>Анонс ближайших игр (${ctx.esc(episode.upcomingRoundTitle || "следующий тур")}):</b>`);
-      for (const m of episode.todayMatchesPreview.slice(0, 4)) {
+      lines.push("", `📅 <b>${isForecastOnly ? "Матчи в прогнозе" : "Анонс ближайших игр"} (${ctx.esc(episode.upcomingRoundTitle || "следующий тур")}):</b>`);
+      for (const m of episode.todayMatchesPreview.slice(0, 6)) {
         lines.push(`• ${ctx.esc(m.pair)} (${ctx.esc(m.compLabel)} · ${ctx.esc(m.time)})`);
       }
     }
@@ -4450,7 +5012,7 @@ ${JSON.stringify(spec5.contextObj)}
     const act = episode.acts[actIndex];
     const totalActs = episode.acts.length || ACT_DEFS.length;
     const lines = episode.lines.filter((l) => l.actIndex === actIndex);
-    const brandUpper = (episode.showBrand || (episode.slotType === "daytime" ? "Дневной разбор" : "Ночной разбор")).toUpperCase();
+    const brandUpper = resolveEpisodeBrandName(episode).toUpperCase();
     const out: string[] = [
       `📺 <b>ТВ · «${ctx.esc(brandUpper)}» (Выпуск №${episode.episodeNumber})</b>`,
       `🎬 <b>Раздел ${actIndex + 1}/${totalActs}: ${ctx.esc(act?.title || "")}</b>`,
@@ -4487,15 +5049,24 @@ ${JSON.stringify(spec5.contextObj)}
     if (ctx.isTelegramNightlyShowEnabled && !ctx.isTelegramNightlyShowEnabled()) return;
     if (!ctx.deliverShowToTelegram) return;
 
-    const brandName = episode.showBrand || (episode.slotType === "daytime" ? "Дневной разбор" : "Ночной разбор");
+    const brandName = resolveEpisodeBrandName(episode);
     const poster = await renderShowPosterPng(episode).catch(() => undefined);
     const html = buildPosterPreviewTelegramHtml(episode);
+    const kind =
+      episode.slotType === "night_forecast"
+        ? "night_forecast_poster"
+        : episode.slotType === "daytime"
+          ? "daytime_show_poster"
+          : "nightly_show_poster_0001";
+    const scopeLabel = episode.slotType === "night_forecast"
+      ? (episode.upcomingRoundTitle || "Прогнозы тура")
+      : (episode.focusedRound?.displayTitle || "Разбор тура");
     await ctx.deliverShowToTelegram({
       episode,
       posterBuffer: poster,
-      kind: episode.slotType === "daytime" ? "daytime_show_poster" : "nightly_show_poster_0001",
+      kind,
       textHtml: html,
-      captionHtml: `🎬 <b>АФИША ПРОГРАММЫ «ТВ»</b> — «${ctx.esc(brandName)}» №${episode.episodeNumber} (${ctx.esc(episode.focusedRound?.displayTitle || "Разбор тура")})`,
+      captionHtml: `🎬 <b>АФИША ПРОГРАММЫ «ТВ»</b> — «${ctx.esc(brandName)}» №${episode.episodeNumber} (${ctx.esc(scopeLabel)})`,
     });
   }
 
@@ -4513,9 +5084,16 @@ ${JSON.stringify(spec5.contextObj)}
       `✨ ${ctx.esc(episode.theme.dedicationTitle)}`,
     ].join("\n");
 
+    const startKind =
+      episode.slotType === "night_forecast"
+        ? "night_forecast_start"
+        : episode.slotType === "daytime"
+          ? "daytime_show_start"
+          : "nightly_show_start_0005";
+
     void ctx.deliverShowToTelegram({
       episode,
-      kind: episode.slotType === "daytime" ? "daytime_show_start" : "nightly_show_start_0005",
+      kind: startKind,
       textHtml: startMsg,
     });
 
@@ -4540,7 +5118,7 @@ ${JSON.stringify(spec5.contextObj)}
   async function generateEpisode(opts?: {
     dateStr?: string;
     roundKey?: string;
-    slotType?: "midnight" | "daytime";
+    slotType?: MatchTvProgramId;
     posterHHMM?: string;
     plannedAirAt?: number;
     force?: boolean;
@@ -4558,25 +5136,36 @@ ${JSON.stringify(spec5.contextObj)}
       const dateStr = opts?.dateStr && /^\d{4}-\d{2}-\d{2}$/.test(opts.dateStr)
         ? opts.dateStr
         : msk.dateStr;
-      const slotType: "midnight" | "daytime" = opts?.slotType === "daytime" ? "daytime" : "midnight";
-      const lead = store.scheduleConfig.posterLeadMinutes || 4;
+      const slotType: MatchTvProgramId =
+        opts?.slotType === "daytime"
+          ? "daytime"
+          : opts?.slotType === "night_forecast"
+            ? "night_forecast"
+            : "midnight";
+      const progCfg = getProgramConfig(slotType);
+      const actDefs = getActDefsForSlot(slotType);
+      const lead = progCfg.posterLeadMinutes || store.scheduleConfig.posterLeadMinutes || 4;
       const defaultDaytimePoster = `${String(msk.hour).padStart(2, "0")}:${String(msk.minute).padStart(2, "0")}`;
+      const defaultPosterHHMM = slotType === "daytime" ? defaultDaytimePoster : progCfg.scheduleTime;
       const slotMeta = buildSlotMeta({
         slotType,
-        posterHHMM: opts?.posterHHMM || (slotType === "daytime" ? defaultDaytimePoster : "00:01"),
+        posterHHMM: opts?.posterHHMM || defaultPosterHHMM,
         leadMinutes: lead,
+        programConfig: progCfg,
       });
 
       if (!opts?.force) {
-        const existing = store.episodes.find((ep) =>
-          ep.dateStr === dateStr &&
-          (opts?.roundKey ? ep.focusedRound?.roundKey === opts.roundKey : (ep.slotType || "midnight") === slotType)
-        );
+        const existing = store.episodes.find((ep) => {
+          const epSlot = (ep.slotType || "midnight") as MatchTvProgramId;
+          if (ep.dateStr !== dateStr || epSlot !== slotType) return false;
+          if (slotType === "night_forecast") return true;
+          return opts?.roundKey ? ep.focusedRound?.roundKey === opts.roundKey : true;
+        });
         if (existing) return existing;
       }
 
       const settledPrevSummary = settlePendingPredictions();
-      const excludeKeys = !opts?.roundKey ? getReviewedRoundKeys() : undefined;
+      const excludeKeys = !opts?.roundKey && slotType !== "night_forecast" ? getReviewedRoundKeys() : undefined;
       const snap = collectStudioSnapshot(dateStr, opts?.roundKey, excludeKeys);
       const episodeNumber = (store.episodes[0]?.episodeNumber || 0) + 1;
       const episodeId = `mtv_${dateStr.replace(/-/g, "")}_${episodeNumber}`;
@@ -4628,7 +5217,7 @@ ${JSON.stringify(spec5.contextObj)}
                 actsRawLines[aIdx] = cleanedAiRes;
                 aiActsCount++;
               } else if (opts?.requireAi) {
-                throw new Error(`ИИ вернул слишком короткий сценарий для раздела ${aIdx + 1}/${ACT_DEFS.length}`);
+                throw new Error(`ИИ вернул слишком короткий сценарий для раздела ${aIdx + 1}/${actDefs.length}`);
               } else {
                 actsRawLines[aIdx] = buildDeterministicActLines(aIdx, experts, refereeExpert, snap, predictions, settledPrevSummary, themeSpec.theme, slotMeta);
               }
@@ -4664,7 +5253,7 @@ ${JSON.stringify(spec5.contextObj)}
                   actsRawLines[aIdx] = aIdx === 3 ? enforceWordRangeOnLines(cleanedAiRes, 70) : cleanedAiRes;
                   aiActsCount++;
                 } else if (opts?.requireAi) {
-                  throw new Error(`ИИ вернул слишком короткий сценарий для раздела ${aIdx + 1}/${ACT_DEFS.length}`);
+                  throw new Error(`ИИ вернул слишком короткий сценарий для раздела ${aIdx + 1}/${actDefs.length}`);
                 } else {
                   actsRawLines[aIdx] = buildDeterministicActLines(aIdx, experts, refereeExpert, snap, predictions, settledPrevSummary, themeSpec.theme, slotMeta);
                 }
@@ -4685,7 +5274,7 @@ ${JSON.stringify(spec5.contextObj)}
           if (!predictions.length) {
             predictions = buildDeterministicPredictions(episodeId, dateStr, experts, snap);
           }
-          for (let aIdx = 0; aIdx < ACT_DEFS.length; aIdx++) {
+          for (let aIdx = 0; aIdx < actDefs.length; aIdx++) {
             if (!actsRawLines[aIdx] || !actsRawLines[aIdx].length) {
               actsRawLines[aIdx] = buildDeterministicActLines(aIdx, experts, refereeExpert, snap, predictions, settledPrevSummary, themeSpec.theme, slotMeta);
             }
@@ -4693,19 +5282,19 @@ ${JSON.stringify(spec5.contextObj)}
         }
       } else {
         predictions = buildDeterministicPredictions(episodeId, dateStr, experts, snap);
-        for (let aIdx = 0; aIdx < ACT_DEFS.length; aIdx++) {
+        for (let aIdx = 0; aIdx < actDefs.length; aIdx++) {
           actsRawLines[aIdx] = buildDeterministicActLines(aIdx, experts, refereeExpert, snap, predictions, settledPrevSummary, themeSpec.theme, slotMeta);
         }
       }
 
       const generatedBy: MatchTvEpisode["generatedBy"] =
-        aiActsCount === ACT_DEFS.length ? "ai" : aiActsCount > 0 ? "hybrid" : "engine";
+        aiActsCount === actDefs.length ? "ai" : aiActsCount > 0 ? "hybrid" : "engine";
 
       const airStartedAt = opts?.airLive !== false ? Date.now() : 0;
       const posterPublishedAt = Date.now();
       const plannedAirAt = airStartedAt > 0
         ? 0
-        : (opts?.plannedAirAt || (slotType === "midnight" ? mskTimeToEpoch(dateStr, "00:05") : posterPublishedAt + lead * 60_000));
+        : (opts?.plannedAirAt || (slotType === "daytime" ? posterPublishedAt + lead * 60_000 : mskTimeToEpoch(dateStr, slotMeta.posterHHMM) + lead * 60_000));
       const episode = calibrateAndAssembleShow(
         actsRawLines,
         host,
@@ -4727,7 +5316,13 @@ ${JSON.stringify(spec5.contextObj)}
 
       store.episodes = [
         episode,
-        ...store.episodes.filter((x) => x.id !== episode.id && !(x.dateStr === dateStr && x.focusedRound?.roundKey === episode.focusedRound?.roundKey)),
+        ...store.episodes.filter((x) => {
+          if (x.id === episode.id) return false;
+          const xSlot = (x.slotType || "midnight") as MatchTvProgramId;
+          if (x.dateStr !== dateStr || xSlot !== slotType) return true;
+          if (slotType === "night_forecast") return false;
+          return x.focusedRound?.roundKey !== episode.focusedRound?.roundKey;
+        }),
       ].slice(0, MAX_STORED_EPISODES);
       rebuildExpertStats();
       ctx.save();
@@ -4751,12 +5346,19 @@ ${JSON.stringify(spec5.contextObj)}
   }
 
   /**
-   * Плановый запуск отложенных афиш (plannedAirAt) + расписание слотов:
-   * - Ночной выпуск: 00:01 МСК (афиша) -> 00:05 МСК (эфир)
-   * - Дополнительный дневной/вечерний выпуск (если в день 2 тура):
-   *   либо сразу после 1-го тура дня, либо в заданное время secondSlotTime (например 18:00 МСК -> 18:04 МСК).
+   * Плановый запуск отложенных афиш (plannedAirAt) + настраиваемое расписание всех программ «ТВ»:
+   * - «Ночной разбор» (midnight)
+   * - «Дневной разбор» (daytime)
+   * - «Ночной прогноз» (night_forecast)
    */
-  async function runDailyMidnightSequence(dateStr?: string, force = false): Promise<{ ok: boolean; stage: "poster_0001" | "show_0005" | "poster_daytime" | "show_daytime" | "idle"; episode?: MatchTvEpisode }> {
+  async function runDailyMidnightSequence(
+    dateStr?: string,
+    force = false
+  ): Promise<{
+    ok: boolean;
+    stage: "poster_0001" | "show_0005" | "poster_daytime" | "show_daytime" | "poster_night_forecast" | "show_night_forecast" | "idle";
+    episode?: MatchTvEpisode;
+  }> {
     const msk = ctx.nowMskParts();
     const targetDate = dateStr || msk.dateStr;
     const store = ensureStore();
@@ -4766,84 +5368,140 @@ ${JSON.stringify(spec5.contextObj)}
     // 1. Автозапуск любой ожидающей афиши, чьё время эфира (plannedAirAt) уже наступило
     for (const ep of store.episodes) {
       if (Number(ep.airStartedAt || 0) === 0 && Number(ep.plannedAirAt || 0) > 0 && nowMs >= Number(ep.plannedAirAt)) {
+        const epSlot = (ep.slotType || "midnight") as MatchTvProgramId;
         ep.airStartedAt = nowMs;
-        if (ep.slotType === "daytime") {
+        store.lastProgramDates[epSlot].airDate = ep.dateStr;
+        if (epSlot === "daytime") {
           store.lastDaytimeShowAirDate = ep.dateStr;
-        } else {
+        } else if (epSlot === "midnight") {
           store.lastShowAirDate = ep.dateStr;
         }
         ctx.save();
-        scheduleTelegramPacedBroadcast0005(ep);
-        return { ok: true, stage: ep.slotType === "daytime" ? "show_daytime" : "show_0005", episode: ep };
+        if (getProgramConfig(epSlot).publishTelegram !== false) {
+          scheduleTelegramPacedBroadcast0005(ep);
+        }
+        const stg = epSlot === "daytime" ? "show_daytime" : epSlot === "night_forecast" ? "show_night_forecast" : "show_0005";
+        return { ok: true, stage: stg, episode: ep };
       }
     }
 
-    // 2. Второй (дневной/вечерний) выпуск дня при наличии 2 туров в один день
-    const sc = store.scheduleConfig;
+    // 2. Дневной/вечерний разбор (fixed_time или при 2 турах в день)
+    const dayCfg = getProgramConfig("daytime");
     const doubleInfo = detectDoubleRoundDay(targetDate);
-    if (!force && sc.secondSlotMode !== "disabled" && doubleInfo.isDoubleRoundDay && nowHHMM >= sc.secondSlotTime) {
+    const dayDue =
+      dayCfg.enabled &&
+      dayCfg.triggerMode !== "disabled" &&
+      nowHHMM >= dayCfg.scheduleTime &&
+      (dayCfg.triggerMode === "fixed_time" || doubleInfo.isDoubleRoundDay);
+    if (!force && dayDue) {
       const existingDayEp = store.episodes.find((e) => e.dateStr === targetDate && e.slotType === "daytime");
-      if (store.lastDaytimePosterDate !== targetDate && !existingDayEp) {
+      if (store.lastProgramDates.daytime.posterDate !== targetDate && store.lastDaytimePosterDate !== targetDate && !existingDayEp) {
         const reviewedKeys = getReviewedRoundKeys();
         const candidateRound = listPlayedRounds().find(
           (r) => !reviewedKeys.has(r.roundKey) && (r.isComplete || r.playedCount >= 2)
         );
         if (candidateRound) {
-          const lead = sc.posterLeadMinutes || 4;
-          const airHHMM = addMinutesToHHMM(sc.secondSlotTime, lead);
-          const plannedAirAt = mskTimeToEpoch(targetDate, airHHMM);
+          const lead = dayCfg.posterLeadMinutes || 4;
+          const plannedAirAt = mskTimeToEpoch(targetDate, dayCfg.scheduleTime) + lead * 60_000;
           const shouldAirNow = nowMs >= plannedAirAt;
           const dayEp = await generateEpisode({
             dateStr: targetDate,
             roundKey: candidateRound.roundKey,
             slotType: "daytime",
-            posterHHMM: sc.secondSlotTime,
+            posterHHMM: dayCfg.scheduleTime,
             plannedAirAt,
             useAi: true,
             requireAi: false,
             airLive: shouldAirNow,
-            publishPosterTelegram: true,
-            publishShowTelegram: shouldAirNow,
+            publishPosterTelegram: dayCfg.publishTelegram,
+            publishShowTelegram: dayCfg.publishTelegram && shouldAirNow,
           });
           store.lastDaytimePosterDate = targetDate;
-          if (shouldAirNow) store.lastDaytimeShowAirDate = targetDate;
+          store.lastProgramDates.daytime.posterDate = targetDate;
+          if (shouldAirNow) {
+            store.lastDaytimeShowAirDate = targetDate;
+            store.lastProgramDates.daytime.airDate = targetDate;
+          }
           ctx.save();
           return { ok: true, stage: shouldAirNow ? "show_daytime" : "poster_daytime", episode: dayEp };
         }
       }
     }
 
-    // 3. Стандартный ночной слот 00:01 -> 00:05 МСК
-    const after0001 = msk.hour > 0 || msk.minute >= 1;
-    const after0005 = msk.hour > 0 || msk.minute >= 5;
-    if (!force && !after0001) return { ok: true, stage: "idle" };
+    // 3. Предматчевая программа «Ночной прогноз»
+    const nfCfg = getProgramConfig("night_forecast");
+    if (!force && nfCfg.enabled && nfCfg.triggerMode !== "disabled" && nowHHMM >= nfCfg.scheduleTime) {
+      const existingNfEp = store.episodes.find((e) => e.dateStr === targetDate && e.slotType === "night_forecast");
+      if (store.lastProgramDates.night_forecast.posterDate !== targetDate && !existingNfEp) {
+        const hasUpcoming = ctx.seasonFx().some(
+          (f) => (f.status === "scheduled" || f.status === "queued") && isAllowedTvShowFixture(f)
+        );
+        if (hasUpcoming) {
+          const lead = nfCfg.posterLeadMinutes || 4;
+          const plannedAirAt = mskTimeToEpoch(targetDate, nfCfg.scheduleTime) + lead * 60_000;
+          const shouldAirNow = nowMs >= plannedAirAt;
+          const nfEp = await generateEpisode({
+            dateStr: targetDate,
+            slotType: "night_forecast",
+            posterHHMM: nfCfg.scheduleTime,
+            plannedAirAt,
+            useAi: true,
+            requireAi: false,
+            airLive: shouldAirNow,
+            publishPosterTelegram: nfCfg.publishTelegram,
+            publishShowTelegram: nfCfg.publishTelegram && shouldAirNow,
+          });
+          store.lastProgramDates.night_forecast.posterDate = targetDate;
+          if (shouldAirNow) {
+            store.lastProgramDates.night_forecast.airDate = targetDate;
+          }
+          ctx.save();
+          return { ok: true, stage: shouldAirNow ? "show_night_forecast" : "poster_night_forecast", episode: nfEp };
+        }
+      }
+    }
+
+    // 4. Основной выпуск «Ночной разбор» (по настраиваемому времени, по умолчанию 00:01 -> 00:05 МСК)
+    const midCfg = getProgramConfig("midnight");
+    if (!force && (!midCfg.enabled || midCfg.triggerMode === "disabled")) {
+      return { ok: true, stage: "idle" };
+    }
+    const midPosterEpoch = mskTimeToEpoch(targetDate, midCfg.scheduleTime);
+    const midAirEpoch = midPosterEpoch + (midCfg.posterLeadMinutes || 4) * 60_000;
+    const afterMidPoster = nowHHMM >= midCfg.scheduleTime;
+    const afterMidAir = nowMs >= midAirEpoch;
+    if (!force && !afterMidPoster) return { ok: true, stage: "idle" };
 
     let ep = store.episodes.find((e) => e.dateStr === targetDate && (e.slotType || "midnight") === "midnight");
-    if (force || store.lastPosterDate !== targetDate || !ep) {
+    if (force || (store.lastPosterDate !== targetDate && store.lastProgramDates.midnight.posterDate !== targetDate) || !ep) {
       ep = await generateEpisode({
         dateStr: targetDate,
         slotType: "midnight",
-        posterHHMM: "00:01",
-        plannedAirAt: mskTimeToEpoch(targetDate, "00:05"),
+        posterHHMM: midCfg.scheduleTime,
+        plannedAirAt: midAirEpoch,
         force,
         useAi: true,
         requireAi: false,
         airLive: false,
-        publishPosterTelegram: true,
+        publishPosterTelegram: force ? true : midCfg.publishTelegram,
         publishShowTelegram: false,
       });
       store.lastPosterDate = targetDate;
+      store.lastProgramDates.midnight.posterDate = targetDate;
       ctx.save();
-      if (!force && !after0005) {
+      if (!force && !afterMidAir) {
         return { ok: true, stage: "poster_0001", episode: ep };
       }
     }
 
-    if ((force || after0005) && ep && (force || store.lastShowAirDate !== targetDate || !ep.airStartedAt)) {
+    if ((force || afterMidAir) && ep && (force || (store.lastShowAirDate !== targetDate && store.lastProgramDates.midnight.airDate !== targetDate) || !ep.airStartedAt)) {
       store.lastShowAirDate = targetDate;
+      store.lastProgramDates.midnight.airDate = targetDate;
       ep.airStartedAt = Date.now();
       ctx.save();
-      scheduleTelegramPacedBroadcast0005(ep);
+      if (force || midCfg.publishTelegram) {
+        scheduleTelegramPacedBroadcast0005(ep);
+      }
       return { ok: true, stage: "show_0005", episode: ep };
     }
 
@@ -4852,20 +5510,21 @@ ${JSON.stringify(spec5.contextObj)}
 
   /**
    * Вызывается сразу после завершения очередного тура:
-   * если в этот игровой день 2 тура и включён авто-режим второго слота,
-   * 1-й завершившийся тур сразу получает дневной/вечерний выпуск (не дожидаясь 00:01),
-   * а 2-й тур остаётся на плановый ночной выпуск в 00:01 МСК.
+   * если в этот игровой день 2 тура и включён авто-режим «Дневного разбора»,
+   * 1-й завершившийся тур сразу получает дневной/вечерний выпуск,
+   * а 2-й тур остаётся на плановый «Ночной разбор».
    */
   async function onRoundCompleted(finishedFixture: any): Promise<MatchTvEpisode | null> {
     if (process.env.NODE_ENV === "test" || !finishedFixture) return null;
     if (!isAllowedTvShowFixture(finishedFixture)) return null;
 
     const store = ensureStore();
-    if (store.scheduleConfig.secondSlotMode !== "auto_on_round_or_time") return null;
+    const dayCfg = getProgramConfig("daytime");
+    if (!dayCfg.enabled || dayCfg.triggerMode !== "auto_on_round_or_time") return null;
 
     const msk = ctx.nowMskParts();
     const targetDate = msk.dateStr;
-    if (store.lastDaytimePosterDate === targetDate) return null;
+    if (store.lastDaytimePosterDate === targetDate || store.lastProgramDates.daytime.posterDate === targetDate) return null;
     if (store.episodes.some((e) => e.dateStr === targetDate && e.slotType === "daytime")) return null;
 
     const doubleInfo = detectDoubleRoundDay(targetDate);
@@ -4875,18 +5534,16 @@ ${JSON.stringify(spec5.contextObj)}
     const reviewed = getReviewedRoundKeys();
     if (reviewed.has(rk)) return null;
 
-    // Если в этот день ещё остались другие матчи/туры (или уже 2+ неразобранных завершённых тура),
-    // этот завершившийся тур берём в дневной/вечерний слот сейчас, чтобы не ждать 00:01!
     const hasSecondTourForMidnight = doubleInfo.hasRemainingToday || doubleInfo.unreviewedCompleteTodayCount >= 2;
     if (!hasSecondTourForMidnight) return null;
 
     const posterHHMM = `${String(msk.hour).padStart(2, "0")}:${String(msk.minute).padStart(2, "0")}`;
-    // Если уже глубокая ночь около полуночи (00:00..00:10), не дублируем 00:01 ночной выпуск
     if (msk.hour === 0 && msk.minute <= 15) return null;
 
-    const lead = store.scheduleConfig.posterLeadMinutes || 4;
+    const lead = dayCfg.posterLeadMinutes || 4;
     const plannedAirAt = Date.now() + lead * 60_000;
     store.lastDaytimePosterDate = targetDate;
+    store.lastProgramDates.daytime.posterDate = targetDate;
     ctx.save();
 
     const ep = await generateEpisode({
@@ -4898,7 +5555,7 @@ ${JSON.stringify(spec5.contextObj)}
       useAi: true,
       requireAi: false,
       airLive: false,
-      publishPosterTelegram: true,
+      publishPosterTelegram: dayCfg.publishTelegram,
       publishShowTelegram: false,
     });
     return ep;
@@ -4917,6 +5574,7 @@ ${JSON.stringify(spec5.contextObj)}
     const curLine = isLive
       ? latest.lines.find((l) => elapsedSec >= l.startSec && elapsedSec < l.endSec) || latest.lines[latest.lines.length - 1]
       : null;
+    const cfg = getProgramConfig((latest.slotType || "midnight") as MatchTvProgramId);
 
     return {
       active: isLive,
@@ -4925,9 +5583,9 @@ ${JSON.stringify(spec5.contextObj)}
       episodeId: latest.id,
       episodeNumber: latest.episodeNumber,
       slotType: latest.slotType || "midnight",
-      showBrand: latest.showBrand || "Ночной разбор",
-      posterTimeLabel: latest.posterTimeLabel || "00:01 МСК",
-      scheduledStartLabel: latest.scheduledStartLabel || "00:05 МСК",
+      showBrand: resolveEpisodeBrandName(latest),
+      posterTimeLabel: latest.posterTimeLabel || `${cfg.scheduleTime} МСК`,
+      scheduledStartLabel: latest.scheduledStartLabel || `${addMinutesToHHMM(cfg.scheduleTime, cfg.posterLeadMinutes)} МСК`,
       title: latest.title,
       dedicationTitle: latest.theme?.dedicationTitle || "",
       focusedRoundTitle: latest.focusedRound?.displayTitle || "",
@@ -4956,7 +5614,7 @@ ${JSON.stringify(spec5.contextObj)}
         airLive: false,
       });
     }
-    const brandName = ep.showBrand || (ep.slotType === "daytime" ? "Дневной разбор" : "Ночной разбор");
+    const brandName = resolveEpisodeBrandName(ep);
     const photoBuffer = (await renderShowPosterPng(ep).catch(() => undefined)) || Buffer.alloc(0);
     const html = buildPosterPreviewTelegramHtml(ep);
     return {
@@ -4975,48 +5633,94 @@ ${JSON.stringify(spec5.contextObj)}
     nextSlotLabel: string;
     nextPosterTimeLabel: string;
     nextShowTimeLabel: string;
+    upcomingProgramSlots: Array<{
+      id: MatchTvProgramId;
+      title: string;
+      posterTimeLabel: string;
+      showTimeLabel: string;
+      nextPosterSec: number;
+      nextShowSec: number;
+      triggerMode: MatchTvProgramConfig["triggerMode"];
+    }>;
   } {
     const store = ensureStore();
-    const sc = store.scheduleConfig;
     const mskNowParts = ctx.nowMskParts();
     const doubleInfo = detectDoubleRoundDay(mskNowParts.dateStr);
     const now = Date.now();
-    const mskNow = new Date(now + 3 * 3600_000);
+    const candidates: Array<{
+      id: MatchTvProgramId;
+      title: string;
+      posterEpoch: number;
+      airEpoch: number;
+      posterTimeLabel: string;
+      showTimeLabel: string;
+      nextPosterSec: number;
+      nextShowSec: number;
+      triggerMode: MatchTvProgramConfig["triggerMode"];
+    }> = [];
 
-    const next0001 = new Date(mskNow);
-    next0001.setUTCHours(0, 1, 0, 0);
-    if (next0001.getTime() <= mskNow.getTime()) next0001.setUTCDate(next0001.getUTCDate() + 1);
-
-    const next0005 = new Date(mskNow);
-    next0005.setUTCHours(0, 5, 0, 0);
-    if (next0005.getTime() <= mskNow.getTime()) next0005.setUTCDate(next0005.getUTCDate() + 1);
-
-    if (
-      sc.secondSlotMode !== "disabled" &&
-      doubleInfo.isDoubleRoundDay &&
-      store.lastDaytimePosterDate !== mskNowParts.dateStr
-    ) {
-      const lead = sc.posterLeadMinutes || 4;
-      const dayAirHHMM = addMinutesToHHMM(sc.secondSlotTime, lead);
-      const dayPosterEpoch = mskTimeToEpoch(mskNowParts.dateStr, sc.secondSlotTime);
-      const dayAirEpoch = mskTimeToEpoch(mskNowParts.dateStr, dayAirHHMM);
-      if (dayAirEpoch > now && dayPosterEpoch < next0001.getTime()) {
-        return {
-          nextPosterSec: Math.max(0, Math.round((dayPosterEpoch - now) / 1000)),
-          nextShowSec: Math.max(0, Math.round((dayAirEpoch - now) / 1000)),
-          nextSlotLabel: "2-й выпуск дня",
-          nextPosterTimeLabel: `${sc.secondSlotTime} МСК`,
-          nextShowTimeLabel: `${dayAirHHMM} МСК`,
-        };
+    for (const pid of ["midnight", "daytime", "night_forecast"] as MatchTvProgramId[]) {
+      const p = getProgramConfig(pid);
+      if (!p.enabled || p.triggerMode === "disabled") continue;
+      if (pid === "daytime" && p.triggerMode === "auto_on_round_or_time" && !doubleInfo.isDoubleRoundDay) {
+        continue;
       }
+      const lead = p.posterLeadMinutes || 4;
+      const showHHMM = addMinutesToHHMM(p.scheduleTime, lead);
+      let posterEpoch = mskTimeToEpoch(mskNowParts.dateStr, p.scheduleTime);
+      let airEpoch = posterEpoch + lead * 60_000;
+      const postedToday =
+        store.lastProgramDates?.[pid]?.posterDate === mskNowParts.dateStr ||
+        (pid === "midnight" && store.lastPosterDate === mskNowParts.dateStr) ||
+        (pid === "daytime" && store.lastDaytimePosterDate === mskNowParts.dateStr);
+
+      if (postedToday || airEpoch <= now) {
+        if (pid === "daytime" && p.triggerMode === "auto_on_round_or_time") continue;
+        posterEpoch += 86400_000;
+        airEpoch += 86400_000;
+      }
+
+      candidates.push({
+        id: pid,
+        title: p.title,
+        posterEpoch,
+        airEpoch,
+        posterTimeLabel: `${p.scheduleTime} МСК`,
+        showTimeLabel: `${showHHMM} МСК`,
+        nextPosterSec: Math.max(0, Math.round((posterEpoch - now) / 1000)),
+        nextShowSec: Math.max(0, Math.round((airEpoch - now) / 1000)),
+        triggerMode: p.triggerMode,
+      });
+    }
+
+    candidates.sort((a, b) => a.posterEpoch - b.posterEpoch || a.airEpoch - b.airEpoch);
+    const best = candidates[0];
+    if (!best) {
+      const midCfg = getProgramConfig("midnight");
+      const showHHMM = addMinutesToHHMM(midCfg.scheduleTime, midCfg.posterLeadMinutes || 4);
+      let pEp = mskTimeToEpoch(mskNowParts.dateStr, midCfg.scheduleTime);
+      let aEp = pEp + (midCfg.posterLeadMinutes || 4) * 60_000;
+      if (aEp <= now) {
+        pEp += 86400_000;
+        aEp += 86400_000;
+      }
+      return {
+        nextPosterSec: Math.max(0, Math.round((pEp - now) / 1000)),
+        nextShowSec: Math.max(0, Math.round((aEp - now) / 1000)),
+        nextSlotLabel: midCfg.title,
+        nextPosterTimeLabel: `${midCfg.scheduleTime} МСК`,
+        nextShowTimeLabel: `${showHHMM} МСК`,
+        upcomingProgramSlots: [],
+      };
     }
 
     return {
-      nextPosterSec: Math.max(0, Math.round((next0001.getTime() - mskNow.getTime()) / 1000)),
-      nextShowSec: Math.max(0, Math.round((next0005.getTime() - mskNow.getTime()) / 1000)),
-      nextSlotLabel: "Ночной разбор",
-      nextPosterTimeLabel: "00:01 МСК",
-      nextShowTimeLabel: "00:05 МСК",
+      nextPosterSec: best.nextPosterSec,
+      nextShowSec: best.nextShowSec,
+      nextSlotLabel: best.title,
+      nextPosterTimeLabel: best.posterTimeLabel,
+      nextShowTimeLabel: best.showTimeLabel,
+      upcomingProgramSlots: candidates.map(({ posterEpoch: _p, airEpoch: _a, ...rest }) => rest),
     };
   }
 
@@ -5095,15 +5799,16 @@ ${JSON.stringify(spec5.contextObj)}
         dateStr: ep.dateStr,
         dateLabelRu: ep.dateLabelRu,
         slotType: ep.slotType || "midnight",
-        showBrand: ep.showBrand || "Ночной разбор",
+        showBrand: resolveEpisodeBrandName(ep),
         posterTimeLabel: ep.posterTimeLabel || "00:01 МСК",
         scheduledStartLabel: ep.scheduledStartLabel || "00:05 МСК",
         title: ep.title,
         dedicationTitle: ep.theme?.dedicationTitle || "",
         dedicationSubtitle: ep.theme?.dedicationSubtitle || "",
         posterPreviewText: ep.posterPreviewText || "",
-        focusedRoundTitle: ep.focusedRound?.displayTitle || ep.snapshotMeta?.focusedRoundTitle || "",
+        focusedRoundTitle: ep.focusedRound?.displayTitle || ep.upcomingRoundTitle || ep.snapshotMeta?.focusedRoundTitle || "",
         predictionsCount: ep.predictions?.length || 0,
+        replicaCount: ep.replicaCount || 0,
         generatedBy: ep.generatedBy,
         airStartedAt: ep.airStartedAt,
         castNames: (ep.cast || []).map((c) => getExpertProfile(c.id)?.shortName || c.shortName),
@@ -5146,7 +5851,10 @@ ${JSON.stringify(spec5.contextObj)}
         nextSlotLabel: cds.nextSlotLabel,
         nextPosterTimeLabel: cds.nextPosterTimeLabel,
         nextShowTimeLabel: cds.nextShowTimeLabel,
+        upcomingProgramSlots: cds.upcomingProgramSlots,
         scheduleConfig: store.scheduleConfig,
+        programs: getAllProgramConfigs(),
+        lastProgramDates: store.lastProgramDates,
         doubleRoundInfo: detectDoubleRoundDay(msk.dateStr),
         hasAiKey: ctx.hasLlmKeys(),
         liveState: getLiveStateSummary(),
@@ -5155,6 +5863,57 @@ ${JSON.stringify(spec5.contextObj)}
         archiveMeta,
         expertLeaderboard: leaderboard,
         expertsCatalog: isAdmin ? catalog : catalog.map(stripExpertPortraitForPublic),
+      });
+    });
+
+    app.post("/api/admin/tv/programs", ctx.admin, (req: Request, res: Response) => {
+      const store = ensureStore();
+      const validIds: MatchTvProgramId[] = ["midnight", "daytime", "night_forecast"];
+      let message = "Настройки программ «ТВ» сохранены";
+
+      if (req.body?.programs && typeof req.body.programs === "object") {
+        for (const pid of validIds) {
+          if (req.body.programs[pid] && typeof req.body.programs[pid] === "object") {
+            store.programs[pid] = sanitizeProgramConfig(pid, {
+              ...store.programs[pid],
+              ...req.body.programs[pid],
+            });
+          }
+        }
+      } else {
+        const pid = String(req.body?.id || "").trim() as MatchTvProgramId;
+        if (!validIds.includes(pid)) {
+          return ctx.fail(res, "Неизвестная программа «ТВ»", 404);
+        }
+        if (req.body?.reset === true) {
+          store.programs[pid] = { ...DEFAULT_TV_PROGRAMS[pid] };
+          message = `Настройки программы «${store.programs[pid].title}» сброшены по умолчанию`;
+        } else {
+          store.programs[pid] = sanitizeProgramConfig(pid, {
+            ...store.programs[pid],
+            ...req.body,
+          });
+          const p = store.programs[pid];
+          message = p.enabled
+            ? `Программа «${p.title}» сохранена (${p.scheduleTime} МСК, эфир +${p.posterLeadMinutes} мин)`
+            : `Программа «${p.title}» сохранена (автовыпуск отключён)`;
+        }
+      }
+
+      const dCfg = store.programs.daytime;
+      store.scheduleConfig = {
+        secondSlotMode: dCfg.enabled ? (dCfg.triggerMode === "fixed_time" ? "fixed_time" : "auto_on_round_or_time") : "disabled",
+        secondSlotTime: dCfg.scheduleTime,
+        posterLeadMinutes: dCfg.posterLeadMinutes,
+      };
+      ctx.save();
+      const cds = nextTimesCountdown();
+      res.json({
+        ok: 1,
+        programs: getAllProgramConfigs(),
+        scheduleConfig: store.scheduleConfig,
+        upcomingProgramSlots: cds.upcomingProgramSlots,
+        message,
       });
     });
 
@@ -5248,13 +6007,23 @@ ${JSON.stringify(spec5.contextObj)}
         secondSlotTime,
         posterLeadMinutes,
       };
+      store.programs.daytime = sanitizeProgramConfig("daytime", {
+        ...store.programs.daytime,
+        enabled: secondSlotMode !== "disabled",
+        triggerMode: secondSlotMode,
+        scheduleTime: secondSlotTime,
+        posterLeadMinutes,
+      });
       ctx.save();
+      const cds = nextTimesCountdown();
       res.json({
         ok: 1,
         scheduleConfig: store.scheduleConfig,
+        programs: getAllProgramConfigs(),
+        upcomingProgramSlots: cds.upcomingProgramSlots,
         message: secondSlotMode === "disabled"
-          ? "Дополнительный слот отключён — выпуски выходят только в основном слоте."
-          : `График сохранён: доп. выпуск при 2 турах в день — ${secondSlotTime} МСК (${secondSlotMode === "auto_on_round_or_time" ? "или сразу после 1-го тура" : "строго по времени"}).`,
+          ? "Дополнительный слот «Дневной разбор» отключён."
+          : `График «Дневного разбора» сохранён — ${secondSlotTime} МСК (${secondSlotMode === "auto_on_round_or_time" ? "или сразу после 1-го тура" : "строго по времени"}).`,
       });
     });
 
@@ -5289,8 +6058,13 @@ ${JSON.stringify(spec5.contextObj)}
         const msk = ctx.nowMskParts();
         const mode = String(req.body?.mode || "launch");
         const useAi = req.body?.useAi !== false;
-        const publishTelegram = Boolean(req.body?.publishTelegram);
-        const slotType: "midnight" | "daytime" = req.body?.slotType === "daytime" ? "daytime" : "midnight";
+        const rawSlot = String(req.body?.slotType || "midnight");
+        const slotType: MatchTvProgramId =
+          rawSlot === "daytime" ? "daytime" : rawSlot === "night_forecast" ? "night_forecast" : "midnight";
+        const progCfg = getProgramConfig(slotType);
+        const publishTelegram = req.body?.publishTelegram !== undefined
+          ? Boolean(req.body.publishTelegram)
+          : progCfg.publishTelegram;
         const roundKey = typeof req.body?.roundKey === "string" && req.body.roundKey.trim()
           ? req.body.roundKey.trim()
           : undefined;
@@ -5300,13 +6074,13 @@ ${JSON.stringify(spec5.contextObj)}
 
         const nowHHMM = `${String(msk.hour).padStart(2, "0")}:${String(msk.minute).padStart(2, "0")}`;
         const posterHHMM = slotType === "daytime"
-          ? normalizeHHMM(req.body?.posterTime || nowHHMM, store.scheduleConfig.secondSlotTime || "18:00")
-          : "00:01";
+          ? normalizeHHMM(req.body?.posterTime || nowHHMM, progCfg.scheduleTime || "18:00")
+          : normalizeHHMM(req.body?.posterTime || progCfg.scheduleTime, progCfg.scheduleTime);
         const airLive = mode !== "poster_only" && req.body?.airLive !== false;
-        const lead = store.scheduleConfig.posterLeadMinutes || 4;
+        const lead = progCfg.posterLeadMinutes || store.scheduleConfig.posterLeadMinutes || 4;
         const plannedAirAt = slotType === "daytime"
           ? Date.now() + lead * 60_000
-          : mskTimeToEpoch(dateStr, "00:05");
+          : mskTimeToEpoch(dateStr, posterHHMM) + lead * 60_000;
 
         const ep = await generateEpisode({
           dateStr,
@@ -5323,15 +6097,21 @@ ${JSON.stringify(spec5.contextObj)}
         });
         if (slotType === "daytime" && mode === "poster_only") {
           store.lastDaytimePosterDate = dateStr;
+          store.lastProgramDates.daytime.posterDate = dateStr;
           ctx.save();
         }
-        const roundNote = ep.focusedRound?.displayTitle ? ` · ${ep.focusedRound.displayTitle}` : "";
+        const roundNote = ep.focusedRound?.displayTitle
+          ? ` · ${ep.focusedRound.displayTitle}`
+          : ep.upcomingRoundTitle
+            ? ` · ${ep.upcomingRoundTitle}`
+            : "";
+        const brand = resolveEpisodeBrandName(ep);
         res.json({
           ok: 1,
           episode: ep,
           message: mode === "poster_only"
-            ? `ИИ-афиша выпуска №${ep.episodeNumber}${roundNote} сформирована${publishTelegram ? " и отправлена в ТВ" : ""}! Эфир готов к запуску.`
-            : `Выпуск №${ep.episodeNumber}${roundNote} (${ep.generatedBy === "ai" ? "ИИ" : "гибрид"}) запущен в эфир!`,
+            ? `ИИ-афиша «${brand}» №${ep.episodeNumber}${roundNote} сформирована${publishTelegram ? " и отправлена в ТВ" : ""}! Эфир готов к запуску.`
+            : `Выпуск «${brand}» №${ep.episodeNumber}${roundNote} (${ep.generatedBy === "ai" ? "ИИ" : "гибрид"}) запущен в эфир!`,
         });
       } catch (e: any) {
         ctx.fail(res, e?.message || "Ошибка генерации выпуска ТВ", Number(e?.status) || 400);

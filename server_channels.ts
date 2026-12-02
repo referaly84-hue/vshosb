@@ -1694,6 +1694,260 @@ export function createChannelsController(ctx: ChannelsServerContext) {
     }
   }
 
+  type RoundAwardSentState = { teamRoundAt?: string; standingsAt?: string };
+  function normalizeRoundAwardState(raw: any): RoundAwardSentState {
+    if (!raw) return {};
+    if (typeof raw === "string") return { teamRoundAt: raw, standingsAt: raw };
+    if (typeof raw === "object") {
+      return {
+        teamRoundAt: raw.teamRoundAt ? String(raw.teamRoundAt) : undefined,
+        standingsAt: raw.standingsAt ? String(raw.standingsAt) : undefined,
+      };
+    }
+    return {};
+  }
+
+  function hasVerifiedRoundDeliveryLog(comp: string, rLabel: string, kind: "team_round" | "standings_post_tour"): boolean {
+    const db = ctx.getDb();
+    const logs = Array.isArray(db?.settings?.tgChannelLogs) ? db.settings.tgChannelLogs : [];
+    const compLow = String(comp || "").toLowerCase();
+    const rLow = String(rLabel || "").toLowerCase();
+    return logs.some((l: any) =>
+      l &&
+      l.ok === true &&
+      String(l.comp || "").toLowerCase() === compLow &&
+      l.kind === kind &&
+      (!rLow || String(l.preview || "").toLowerCase().includes(rLow))
+    );
+  }
+
+  function diagnoseNoTargetsReason(comp: string, ruleKey: ChannelRuleKey): string {
+    const specs = getChannelSpecs();
+    const relevant: ChannelId[] = ["matchtv"];
+    const prof = mapCompetitionToChannel(comp);
+    if (prof && !relevant.includes(prof)) relevant.push(prof);
+    const reasons: string[] = [];
+    for (const cid of relevant) {
+      const cfg = specs[cid];
+      if (!cfg) continue;
+      if (!cfg.enabled) {
+        reasons.push(`${cfg.name}: выключен`);
+        continue;
+      }
+      if (!cfg.rules?.[ruleKey]) {
+        reasons.push(`${cfg.name}: выключено правило «${ruleKey === "teamOfRound" ? "Сборная тура" : "Таблица после тура"}»`);
+        continue;
+      }
+      const creds = resolveChannelCredentials(cid);
+      if (!creds.token) reasons.push(`${cfg.name}: не задан токен бота`);
+      else if (!creds.chatId) reasons.push(`${cfg.name}: не указан Chat ID / @канал`);
+    }
+    return reasons.length
+      ? `Каналы не настроены для авто-публикации (${reasons.join("; ")})`
+      : "Нет активных каналов с заполненным Chat ID / токеном";
+  }
+
+  async function publishRoundAwardsForGroup(opts: {
+    season: string;
+    comp: string;
+    rLabel: string;
+    doneFx: any[];
+    force?: boolean;
+  }): Promise<{ teamRoundOk: boolean; standingsOk: boolean; teamRoundSkipped?: boolean; standingsSkipped?: boolean; errors: string[] }> {
+    const { season, comp, rLabel, doneFx, force } = opts;
+    const db = ctx.getDb();
+    db.settings.tgRoundAwardsSent ||= {};
+    const sentKey = `${season}::${comp}::${rLabel}`;
+    const state = normalizeRoundAwardState(db.settings.tgRoundAwardsSent[sentKey]);
+    const errors: string[] = [];
+    let teamRoundOk = false;
+    let standingsOk = false;
+    let teamRoundSkipped = false;
+    let standingsSkipped = false;
+
+    const alreadyTeam = !force && Boolean(state.teamRoundAt);
+    const alreadyStandings = !force && Boolean(state.standingsAt);
+
+    // 1. Сборная тура (PNG + HTML)
+    if (alreadyTeam) {
+      teamRoundSkipped = true;
+    } else {
+      try {
+        await ctx.ensureMatches(doneFx.map((x: any) => x.id));
+        const matchesMap: Record<string, any> = {};
+        for (const f of doneFx) {
+          const m = ctx.getMatch(f.id);
+          if (m) matchesMap[f.id] = m;
+        }
+        const teamsMap = Object.fromEntries((db.teams || []).map((t: any) => [t.id, ctx.pubTeam(t)]));
+        const roundAwards = ctx.buildTeamOfRound(rLabel, comp, doneFx, matchesMap, teamsMap);
+        if (!roundAwards || (!roundAwards.starters?.length && !roundAwards.bestPlayer)) {
+          errors.push("Сборная тура не сформирована (нет данных по игрокам)");
+        } else {
+          const targets = resolveAutoChannels(comp, "teamOfRound");
+          if (!targets.length) {
+            const errTxt = diagnoseNoTargetsReason(comp, "teamOfRound");
+            errors.push(errTxt);
+            appendDispatchLog({
+              channelId: mapCompetitionToChannel(comp) || "matchtv",
+              channelName: getChannelSpecs()[mapCompetitionToChannel(comp) || "matchtv"]?.name || "Каналы",
+              comp,
+              kind: "team_round",
+              hasPhoto: false,
+              ok: false,
+              error: errTxt,
+              preview: `Сборная тура · ${COMP_META[comp]?.short || comp} · ${rLabel}`,
+            });
+          } else {
+            const { buffer } = await renderBestTeamPitchPng("СБОРНАЯ ТУРА", rLabel, roundAwards, comp);
+            const html = buildTeamAwardHtmlText(comp, false, rLabel, roundAwards);
+            let deliveredCount = 0;
+            for (const cid of targets) {
+              const dr = await deliverNowToChannel(cid, {
+                comp,
+                kind: "team_round",
+                text: html,
+                photoBuffer: buffer,
+                caption: `🏆 <b>Сборная тура · ${ctx.esc(COMP_META[comp]?.short || comp)} · ${ctx.esc(rLabel)}</b>`,
+              });
+              if (dr.ok) deliveredCount++;
+              else if (dr.error) errors.push(`${dr.channelName}: ${dr.error}`);
+            }
+            if (deliveredCount > 0) {
+              teamRoundOk = true;
+              state.teamRoundAt = new Date().toISOString();
+              db.settings.tgRoundAwardsSent[sentKey] = { ...state };
+              ctx.save();
+            }
+          }
+        }
+      } catch (e: any) {
+        const msg = e?.message || String(e);
+        errors.push(`Сборная тура: ${msg}`);
+        console.warn(`[Channels TeamOfRound ${comp} ${rLabel}]:`, msg);
+      }
+    }
+
+    // 2. Турнирная таблица сразу после тура
+    if (alreadyStandings) {
+      standingsSkipped = true;
+    } else {
+      try {
+        const targets = resolveAutoChannels(comp, "standingsAfterTour");
+        if (!targets.length) {
+          const errTxt = diagnoseNoTargetsReason(comp, "standingsAfterTour");
+          errors.push(errTxt);
+          appendDispatchLog({
+            channelId: mapCompetitionToChannel(comp) || "matchtv",
+            channelName: getChannelSpecs()[mapCompetitionToChannel(comp) || "matchtv"]?.name || "Каналы",
+            comp,
+            kind: "standings_post_tour",
+            hasPhoto: false,
+            ok: false,
+            error: errTxt,
+            preview: `Турнирная таблица · ${COMP_META[comp]?.short || comp} · ${rLabel}`,
+          });
+        } else {
+          const stTitle = comp === "cup" ? "ТАБЛИЦЫ ПОСЛЕ ТУРА · КУБОК РОССИИ" : `ТУРНИРНАЯ ТАБЛИЦА · ПОСЛЕ ${rLabel.toUpperCase()}`;
+          const { buffer } = await renderStandingsPosterPng(comp, stTitle, `Сезон ${season}`);
+          const stHtml = buildStandingsHtmlText(comp, `Турнирная таблица после завершения (${rLabel})`);
+          let deliveredCount = 0;
+          for (const cid of targets) {
+            const dr = await deliverNowToChannel(cid, {
+              comp,
+              kind: "standings_post_tour",
+              text: stHtml,
+              photoBuffer: buffer,
+              caption: `📊 <b>Турнирная таблица · ${ctx.esc(COMP_META[comp]?.short || comp)}</b> (${ctx.esc(rLabel)})`,
+            });
+            if (dr.ok) deliveredCount++;
+            else if (dr.error) errors.push(`${dr.channelName}: ${dr.error}`);
+          }
+          if (deliveredCount > 0) {
+            standingsOk = true;
+            state.standingsAt = new Date().toISOString();
+            db.settings.tgRoundAwardsSent[sentKey] = { ...state };
+            ctx.save();
+          }
+        }
+      } catch (e: any) {
+        const msg = e?.message || String(e);
+        errors.push(`Таблица: ${msg}`);
+        console.warn(`[Channels Standings ${comp} ${rLabel}]:`, msg);
+      }
+    }
+
+    return { teamRoundOk, standingsOk, teamRoundSkipped, standingsSkipped, errors };
+  }
+
+  function collectCompletedRoundsStatus() {
+    const db = ctx.getDb();
+    const season = ctx.S();
+    const groups = new Map<string, { comp: string; rLabel: string; allFx: any[]; doneFx: any[]; roundNum: number }>();
+    for (const f of ctx.seasonFx()) {
+      const comp = String(f.comp || "").toLowerCase();
+      if (!AWARD_COMPS.includes(comp as any)) continue;
+      const rLabel = ctx.roundLabel(f);
+      if (!rLabel) continue;
+      const k = `${season}::${comp}::${rLabel}`;
+      if (!groups.has(k)) {
+        groups.set(k, { comp, rLabel, allFx: [], doneFx: [], roundNum: Number(f.round) || 0 });
+      }
+      const g = groups.get(k)!;
+      g.allFx.push(f);
+      if (f.status === "done") g.doneFx.push(f);
+    }
+    const list: any[] = [];
+    for (const [sentKey, g] of groups.entries()) {
+      if (g.allFx.length < 2) continue;
+      if (!g.allFx.every((x: any) => x.status === "done" || x.status === "cancelled")) continue;
+      if (!g.doneFx.length) continue;
+      const raw = db?.settings?.tgRoundAwardsSent?.[sentKey];
+      const st = normalizeRoundAwardState(raw);
+      const hasLogTeam = hasVerifiedRoundDeliveryLog(g.comp, g.rLabel, "team_round");
+      const hasLogStandings = hasVerifiedRoundDeliveryLog(g.comp, g.rLabel, "standings_post_tour");
+      const needsAttention = !st.teamRoundAt || !st.standingsAt || (typeof raw === "string" && (!hasLogTeam || !hasLogStandings));
+      list.push({
+        sentKey,
+        comp: g.comp,
+        compTitle: COMP_META[g.comp]?.short || g.comp.toUpperCase(),
+        round: g.rLabel,
+        roundNum: g.roundNum,
+        matchCount: g.doneFx.length,
+        teamRoundAt: st.teamRoundAt || null,
+        standingsAt: st.standingsAt || null,
+        hasLogTeam,
+        hasLogStandings,
+        needsAttention,
+        doneFx: g.doneFx,
+      });
+    }
+    return list.sort((a, b) => b.roundNum - a.roundNum || a.comp.localeCompare(b.comp));
+  }
+
+  async function catchupCompletedRoundAwards(opts?: { comp?: string; round?: string; force?: boolean }) {
+    const season = ctx.S();
+    const list = collectCompletedRoundsStatus();
+    const filtered = list.filter((item) => {
+      if (opts?.comp && item.comp !== String(opts.comp).toLowerCase()) return false;
+      if (opts?.round && item.round !== opts.round) return false;
+      if (opts?.force) return true;
+      return item.needsAttention;
+    });
+    const results: any[] = [];
+    for (const item of filtered) {
+      const r = await publishRoundAwardsForGroup({
+        season,
+        comp: item.comp,
+        rLabel: item.round,
+        doneFx: item.doneFx,
+        force: Boolean(opts?.force || (item.needsAttention && typeof ctx.getDb()?.settings?.tgRoundAwardsSent?.[item.sentKey] === "string")),
+      });
+      results.push({ comp: item.comp, round: item.round, ...r });
+    }
+    return results;
+  }
+
   async function handleRoundCompleted(finishedFixture: any) {
     try {
       if (!finishedFixture) return;
@@ -1714,41 +1968,7 @@ export function createChannelsController(ctx: ChannelsServerContext) {
       const doneFx = roundAllFx.filter((x: any) => x.status === "done");
       if (!doneFx.length) return;
 
-      db.settings.tgRoundAwardsSent ||= {};
-      const sentKey = `${season}::${comp}::${rLabel}`;
-      if (!db.settings.tgRoundAwardsSent[sentKey]) {
-        db.settings.tgRoundAwardsSent[sentKey] = new Date().toISOString();
-        ctx.save();
-
-        // 1. Сборная тура (PNG + HTML)
-        await ctx.ensureMatches(doneFx.map((x: any) => x.id));
-        const matchesMap: Record<string, any> = {};
-        for (const f of doneFx) {
-          const m = ctx.getMatch(f.id);
-          if (m) matchesMap[f.id] = m;
-        }
-        const teamsMap = Object.fromEntries((db.teams || []).map((t: any) => [t.id, ctx.pubTeam(t)]));
-        const roundAwards = ctx.buildTeamOfRound(rLabel, comp, doneFx, matchesMap, teamsMap);
-        if (roundAwards && (roundAwards.starters?.length || roundAwards.bestPlayer)) {
-          const { buffer } = await renderBestTeamPitchPng("СБОРНАЯ ТУРА", rLabel, roundAwards, comp);
-          const html = buildTeamAwardHtmlText(comp, false, rLabel, roundAwards);
-          for (const cid of resolveAutoChannels(comp, "teamOfRound")) {
-            await deliverNowToChannel(cid, { comp, kind: "team_round", text: html, photoBuffer: buffer, caption: `🏆 <b>Сборная тура · ${ctx.esc(COMP_META[comp]?.short || comp)} · ${ctx.esc(rLabel)}</b>` });
-          }
-        }
-
-        // 2. Турнирная таблица сразу после тура
-        try {
-          const stTitle = comp === "cup" ? "ТАБЛИЦЫ ПОСЛЕ ТУРА · КУБОК РОССИИ" : `ТУРНИРНАЯ ТАБЛИЦА · ПОСЛЕ ${rLabel.toUpperCase()}`;
-          const { buffer } = await renderStandingsPosterPng(comp, stTitle, `Сезон ${season}`);
-          const stHtml = buildStandingsHtmlText(comp, `Турнирная таблица после завершения (${rLabel})`);
-          for (const cid of resolveAutoChannels(comp, "standingsAfterTour")) {
-            await deliverNowToChannel(cid, { comp, kind: "standings_post_tour", text: stHtml, photoBuffer: buffer, caption: `📊 <b>Турнирная таблица · ${ctx.esc(COMP_META[comp]?.short || comp)}</b> (${ctx.esc(rLabel)})` });
-          }
-        } catch (e: any) {
-          console.warn(`[Channels Standings ${comp}]:`, e?.message || e);
-        }
-      }
+      await publishRoundAwardsForGroup({ season, comp, rLabel, doneFx, force: false });
 
       if (ctx.onRoundCompletedExtra) {
         await ctx.onRoundCompletedExtra(finishedFixture).catch((e: any) => {
@@ -1766,23 +1986,34 @@ export function createChannelsController(ctx: ChannelsServerContext) {
           db.settings.tgMonthAwardsSent ||= {};
           const mKey = `${season}::${comp}::${ym}`;
           if (!db.settings.tgMonthAwardsSent[mKey]) {
-            db.settings.tgMonthAwardsSent[mKey] = new Date().toISOString();
-            ctx.save();
-            await ctx.ensureMatches(monthAllFx.map((x: any) => x.id));
-            const mMap: Record<string, any> = {};
-            for (const f of monthAllFx) {
-              const mo = ctx.getMatch(f.id);
-              if (mo) mMap[f.id] = mo;
-            }
-            const tMap = Object.fromEntries((db.teams || []).map((t: any) => [t.id, ctx.pubTeam(t)]));
-            const mAwards = ctx.buildTeamOfMonth(ym, comp, monthAllFx, mMap, tMap, false);
-            if (mAwards && (mAwards.starters?.length || mAwards.bestPlayer)) {
-              const mLabel = ctx.formatAwardMonthLabelRu(ym);
-              const { buffer } = await renderBestTeamPitchPng("СБОРНАЯ МЕСЯЦА", mLabel, mAwards, comp);
-              const html = buildTeamAwardHtmlText(comp, true, mLabel, mAwards);
-              for (const cid of resolveAutoChannels(comp, "teamOfMonth")) {
-                await deliverNowToChannel(cid, { comp, kind: "team_month", text: html, photoBuffer: buffer, caption: `🌟 <b>Сборная месяца · ${ctx.esc(COMP_META[comp]?.short || comp)} · ${ctx.esc(mLabel)}</b>` });
+            try {
+              const monthTargets = resolveAutoChannels(comp, "teamOfMonth");
+              if (monthTargets.length) {
+                await ctx.ensureMatches(monthAllFx.map((x: any) => x.id));
+                const mMap: Record<string, any> = {};
+                for (const f of monthAllFx) {
+                  const mo = ctx.getMatch(f.id);
+                  if (mo) mMap[f.id] = mo;
+                }
+                const tMap = Object.fromEntries((db.teams || []).map((t: any) => [t.id, ctx.pubTeam(t)]));
+                const mAwards = ctx.buildTeamOfMonth(ym, comp, monthAllFx, mMap, tMap, false);
+                if (mAwards && (mAwards.starters?.length || mAwards.bestPlayer)) {
+                  const mLabel = ctx.formatAwardMonthLabelRu(ym);
+                  const { buffer } = await renderBestTeamPitchPng("СБОРНАЯ МЕСЯЦА", mLabel, mAwards, comp);
+                  const html = buildTeamAwardHtmlText(comp, true, mLabel, mAwards);
+                  let delivered = 0;
+                  for (const cid of monthTargets) {
+                    const dr = await deliverNowToChannel(cid, { comp, kind: "team_month", text: html, photoBuffer: buffer, caption: `🌟 <b>Сборная месяца · ${ctx.esc(COMP_META[comp]?.short || comp)} · ${ctx.esc(mLabel)}</b>` });
+                    if (dr.ok) delivered++;
+                  }
+                  if (delivered > 0) {
+                    db.settings.tgMonthAwardsSent[mKey] = new Date().toISOString();
+                    ctx.save();
+                  }
+                }
               }
+            } catch (e: any) {
+              console.warn(`[Channels TeamOfMonth ${comp} ${ym}]:`, e?.message || e);
             }
           }
         }
@@ -1937,6 +2168,8 @@ export function createChannelsController(ctx: ChannelsServerContext) {
         },
       };
 
+      const completedRoundsStatus = collectCompletedRoundsStatus().slice(0, 18).map(({ doneFx: _drop, ...rest }) => rest);
+
       res.json({
         ok: 1,
         mskNow: msk,
@@ -1948,6 +2181,7 @@ export function createChannelsController(ctx: ChannelsServerContext) {
         },
         channels,
         nextMidnightPreview,
+        completedRoundsStatus,
         availableOptions,
         logs: Array.isArray(db?.settings?.tgChannelLogs) ? db.settings.tgChannelLogs.slice(0, 60) : [],
       });
@@ -2146,6 +2380,33 @@ export function createChannelsController(ctx: ChannelsServerContext) {
       });
     });
 
+    app.post("/api/admin/channels/resend-round-awards", ctx.admin, async (req, res) => {
+      try {
+        const comp = req.body?.comp ? String(req.body.comp) : undefined;
+        const round = req.body?.round ? String(req.body.round) : undefined;
+        const force = Boolean(req.body?.force);
+        const results = await catchupCompletedRoundAwards({ comp, round, force });
+        if (!results.length) {
+          return res.json({
+            ok: 1,
+            results: [],
+            message: "Все завершённые туры уже отмечены как отправленные (нажмите «Повторно» у нужного тура, если нужно переотправить).",
+          });
+        }
+        const okRounds = results.filter((r) => r.teamRoundOk || r.standingsOk);
+        const firstErr = results.flatMap((r) => r.errors || []).find(Boolean);
+        return res.json({
+          ok: okRounds.length > 0 ? 1 : 0,
+          results,
+          message: okRounds.length > 0
+            ? `Отправлены итоги туров (${okRounds.map((r) => `${COMP_META[r.comp]?.short || r.comp}: ${r.round}`).join(", ")})${firstErr ? `. Предупреждение: ${firstErr}` : ""}`
+            : `Не удалось отправить: ${firstErr || "проверьте настройки каналов"}`,
+        });
+      } catch (e: any) {
+        return ctx.fail(res, e?.message || "Ошибка отправки итогов туров");
+      }
+    });
+
     app.post("/api/admin/channels/clear-logs", ctx.admin, (_req, res) => {
       const db = ctx.getDb();
       if (db?.settings) {
@@ -2162,6 +2423,8 @@ export function createChannelsController(ctx: ChannelsServerContext) {
     deliverNowToChannel,
     runDailyMidnightTick,
     handleRoundCompleted,
+    catchupCompletedRoundAwards,
+    collectCompletedRoundsStatus,
     publishNationalCallup,
     buildPackage,
     getChannelSpecs,

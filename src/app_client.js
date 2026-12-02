@@ -5066,54 +5066,39 @@ function paintMatch() {
       const splitFormationRows = (starters, formation, reverseRows) => {
         const list = [...(starters || [])];
         if (!list.length) return [];
-        const layout = typeof clientFormationLayout === 'function'
-          ? clientFormationLayout(formation, list.length)
-          : null;
-        const counts = layout && layout.rowCounts?.length ? layout.rowCounts : [1, 4, 3, 3];
+        const poolMap = {};
+        const pseudoSlots = [];
+        const pidList = [];
+        list.forEach((lp, idx) => {
+          const key = String(lp?.id || idx);
+          pidList.push(key);
+          poolMap[key] = {
+            pos: clientNormPos(lp?.pos || 'ЦП'),
+            altPositions: Array.isArray(lp?.altPositions) ? lp.altPositions : undefined
+          };
+          if (lp?.slotPos) pseudoSlots.push({ pid: key, slot: lp.slotPos });
+        });
+        const hasValidExplicitSlots =
+          pseudoSlots.length === list.length &&
+          !clientAreExplicitSlotsCorrupted(pseudoSlots, pidList, formation, poolMap);
+
         let ordered = list;
-        if (list.length >= 1 && typeof clientFormationSlots === 'function' && typeof clientMatchStartersToSlots === 'function') {
-          const hasAllExplicitSlots = list.every(lp => lp && lp.slotPos);
+        if (!hasValidExplicitSlots && typeof clientFormationSlots === 'function' && typeof clientMatchStartersToSlots === 'function') {
           const slotList = clientFormationSlots(formation, list.length);
-          if (!hasAllExplicitSlots && slotList.length === list.length) {
-            const idxPool = {};
-            const idxIds = list.map((lp, idx) => {
-              const idKey = String(idx);
-              idxPool[idKey] = {
-                pos: clientNormPos(lp.slotPos || lp.pos || 'ЦП'),
-                altPositions: Array.isArray(lp.altPositions) ? lp.altPositions : undefined
-              };
-              return idKey;
-            });
-            const matched = clientMatchStartersToSlots(slotList, idxIds, idxPool);
+          if (slotList.length === list.length) {
+            const matched = clientMatchStartersToSlots(slotList, pidList, poolMap);
             ordered = matched.map(m => {
-              const orig = list[Number(m.pid)] || list[m.idx];
+              const origIdx = pidList.indexOf(m.pid);
+              const orig = (origIdx >= 0 ? list[origIdx] : null) || list[m.idx];
               return orig ? { ...orig, _pitchSlot: m.slotPos } : orig;
             }).filter(Boolean);
           }
         }
-        const pitchXOrder = pos => {
-          const p = String(pos || '').toUpperCase();
-          if (p === 'ЛЗ' || p === 'ЛФЗ' || p === 'ЛП' || p === 'ЛВ' || p === 'LB' || p === 'LM' || p === 'LW') return 0;
-          if (p === 'ОП' || p === 'DM') return 1;
-          if (p === 'ЦЗ' || p === 'ЦП' || p === 'ЦФ' || p === 'CB' || p === 'CM' || p === 'ST' || p === 'СТ') return 2;
-          if (p === 'АП' || p === 'AM') return 3;
-          if (p === 'ПЗ' || p === 'ПФЗ' || p === 'ПП' || p === 'ПВ' || p === 'RB' || p === 'RM' || p === 'RW') return 4;
-          return 2;
-        };
-        const rows = [];
-        let cursor = 0;
-        for (let rIdx = 0; rIdx < counts.length; rIdx++) {
-          const c = counts[rIdx];
-          if (cursor >= ordered.length) break;
-          const chunk = ordered.slice(cursor, cursor + c);
-          if (rIdx > 0 && chunk.length > 1) {
-            chunk.sort((a, b) => pitchXOrder(a._pitchSlot || a.slotPos || a.pos) - pitchXOrder(b._pitchSlot || b.slotPos || b.pos));
-          }
-          rows.push(chunk);
-          cursor += c;
-        }
-        if (cursor < ordered.length) rows.push(ordered.slice(cursor));
-        return reverseRows ? rows.reverse() : rows;
+        const grouped = typeof clientGroupPitchNodes === 'function'
+          ? clientGroupPitchNodes(ordered, formation, lp => (hasValidExplicitSlots ? lp.slotPos : lp._pitchSlot) || lp.slotPos || lp.pos)
+          : null;
+        const rows = grouped ? grouped.rowsBottomToTop : [ordered];
+        return reverseRows ? [...rows].reverse() : rows;
       };
       const buildSideData = side => {
         const lu = M.lineups?.[side] || {};
@@ -12448,24 +12433,94 @@ function clientAreExplicitSlotsCorrupted(savedSlots, starterIds, formation, pool
   const maxFreq = counts.length ? Math.max(...counts) : 0;
   const gkCount = freq['ВР'] || 0;
   if (n >= 5 && gkCount >= 2) return true;
-  if (n >= 6 && maxFreq >= Math.max(6, Math.ceil(n * 0.65))) return true;
-  if (n >= 6 && hasPrimaryGkStarter && gkCount === 0 && maxFreq >= 4) return true;
-  if (n >= 8 && Object.keys(freq).length <= 2) {
+  if (n >= 6) {
     const defSlots = clientFormationSlots(formation || '4-3-3', n);
-    if (new Set(defSlots).size >= 3) return true;
+    const defFreq = {};
+    for (const s of defSlots) defFreq[s] = (defFreq[s] || 0) + 1;
+    const defMaxFreq = Math.max(0, ...Object.values(defFreq));
+    if (maxFreq >= Math.max(5, defMaxFreq + 2)) return true;
+    if (hasPrimaryGkStarter && gkCount === 0 && maxFreq >= 4) return true;
+    if (n >= 8 && Object.keys(freq).length <= 2 && new Set(defSlots).size >= 3) return true;
   }
   return false;
 }
-function clientPatchSlotsOnChange(prevSlots, starterIds, poolById) {
+function clientGroupPitchNodes(items, formation, getPosFn) {
+  const list = Array.isArray(items) ? items : [];
+  const layout = clientFormationLayout(formation || '4-3-3', Math.max(1, list.length || 11));
+  const lines = layout.rawLines || [4, 3, 3];
+  const getPos = typeof getPosFn === 'function' ? getPosFn : (x => x?.slotPos || x?.slot || x?.pos || 'ЦП');
+  const gk = [], def = [], dm = [], cm = [], am = [], wings = [], cf = [];
+  list.forEach((it, orderIdx) => {
+    const p = clientNormPos(getPos(it));
+    const wrapped = { it, p, orderIdx };
+    if (p === 'ВР') gk.push(wrapped);
+    else if (p === 'ЛЗ' || p === 'ЦЗ' || p === 'ПЗ') def.push(wrapped);
+    else if (p === 'ОП') dm.push(wrapped);
+    else if (p === 'ЛП' || p === 'ЦП' || p === 'ПП') cm.push(wrapped);
+    else if (p === 'АП') am.push(wrapped);
+    else if (p === 'ЛВ' || p === 'ПВ') wings.push(wrapped);
+    else if (p === 'ЦФ') cf.push(wrapped);
+    else cm.push(wrapped);
+  });
+  const wingsBehindStriker = cf.length > 0 && am.length > 0 && lines.length >= 4 && (lines[lines.length - 1] ?? 3) <= 2;
+  const amFinal = [...am];
+  const fwdFinal = [...cf];
+  if (wingsBehindStriker) amFinal.push(...wings);
+  else fwdFinal.push(...wings);
+
+  const totalMid = dm.length + cm.length + amFinal.length;
+  const splitDm = dm.length > 0 && (cm.length + amFinal.length) > 0 && (lines.length >= 4 || dm.length >= 2 || totalMid >= 4);
+  const splitAm = amFinal.length > 0 && cm.length > 0 && (lines.length >= 4 || totalMid >= 4);
+
+  const rowList = [];
+  if (gk.length) rowList.push(gk);
+  if (def.length) rowList.push(def);
+  if (splitDm) {
+    rowList.push(dm);
+    if (splitAm) {
+      if (cm.length) rowList.push(cm);
+      rowList.push(amFinal);
+    } else {
+      const midComb = [...cm, ...amFinal];
+      if (midComb.length) rowList.push(midComb);
+    }
+  } else if (splitAm) {
+    const dmCm = [...dm, ...cm];
+    if (dmCm.length) rowList.push(dmCm);
+    rowList.push(amFinal);
+  } else {
+    const midAll = [...dm, ...cm, ...amFinal];
+    if (midAll.length) rowList.push(midAll);
+  }
+  if (fwdFinal.length) rowList.push(fwdFinal);
+
+  const flankX = pos => {
+    const p = clientNormPos(pos);
+    if (p === 'ЛЗ' || p === 'ЛП' || p === 'ЛВ') return 0;
+    if (p === 'ОП') return 1.5;
+    if (p === 'ЦЗ' || p === 'ЦП' || p === 'ЦФ') return 2;
+    if (p === 'АП') return 2.5;
+    if (p === 'ПЗ' || p === 'ПП' || p === 'ПВ') return 4;
+    return 2;
+  };
+  const rowsBottomToTop = rowList.map(r =>
+    r.sort((a, b) => flankX(a.p) - flankX(b.p) || a.orderIdx - b.orderIdx).map(x => x.it)
+  );
+  return {
+    rowsBottomToTop,
+    rowsTopToBottom: [...rowsBottomToTop].reverse()
+  };
+}
+function clientPatchSlotsOnChange(prevSlots, starterIds, poolById, formation) {
   if (!Array.isArray(prevSlots) || !Array.isArray(starterIds) || !starterIds.length || prevSlots.length !== starterIds.length) return prevSlots;
-  if (prevSlots.length >= 6) {
+  if (clientAreExplicitSlotsCorrupted(prevSlots, prevSlots.map(x => x?.pid || ''), formation, poolById)) {
     const freq = {};
     for (const x of prevSlots) {
       const s = clientNormPos(x?.slot || 'ЦП');
       freq[s] = (freq[s] || 0) + 1;
     }
-    const maxF = Math.max(...Object.values(freq));
-    if (maxF >= Math.max(6, Math.ceil(prevSlots.length * 0.65))) return [];
+    const maxF = Math.max(0, ...Object.values(freq));
+    if (prevSlots.length >= 6 && maxF >= 5) return [];
   }
   const sSet = new Set(starterIds);
   const oldSet = new Set(prevSlots.map(x => x?.pid).filter(Boolean));
@@ -12504,10 +12559,10 @@ function clientAssignSlots(formation, starterIds, savedSlots, poolById) {
     return savedSlots.map((it, idx) => {
       const normSlot = clientNormPos(it.slot || slotList[idx]);
       const slotPos = CLIENT_POSES.includes(normSlot) ? normSlot : slotList[idx];
-      return { idx, slotPos, pid: it.pid };
+      return { idx, slotIdx: idx, slotPos, pid: it.pid };
     });
   }
-  return clientMatchStartersToSlots(slotList, starterIds, poolById);
+  return clientMatchStartersToSlots(slotList, starterIds, poolById).map((x, idx) => ({ ...x, idx: x.idx ?? idx, slotIdx: x.idx ?? idx }));
 }
 function renderInteractivePitchSlotsEditor({
   wrap,
@@ -12565,7 +12620,7 @@ function renderInteractivePitchSlotsEditor({
 
   let workingSlots = Array.isArray(currentSlots) ? currentSlots.map(x => ({ ...x })) : [];
   if (workingSlots.length === sPids.length) {
-    workingSlots = clientPatchSlotsOnChange(workingSlots, sPids, poolById);
+    workingSlots = clientPatchSlotsOnChange(workingSlots, sPids, poolById, fm);
   }
   const defaultSlots = layout.slots;
   const assigned = clientAssignSlots(fm, sPids, workingSlots, poolById);
@@ -12592,18 +12647,16 @@ function renderInteractivePitchSlotsEditor({
     return parts.length >= 2 ? `${parts[0]} ${parts[1][0]}.` : parts[0];
   };
 
-  const swapSrcItem = wrap._swapSrcIdx != null ? assigned[wrap._swapSrcIdx] : null;
-  const swapSrcName = swapSrcItem ? (poolById[swapSrcItem.pid]?.name || swapSrcItem.pid) : '';
-
-  const rowsHtml = layout.rowsTopToBottom.map(row => `
-    <div class="pitch-edit-row" data-row-cnt="${row.items.length}">
-      ${row.items.map(rIt => {
-        const item = assigned[rIt.slotIdx];
+  const visualRows = clientGroupPitchNodes(assigned, fm, item => item.slotPos).rowsTopToBottom;
+  const rowsHtml = visualRows.map(rowItems => `
+    <div class="pitch-edit-row" data-row-cnt="${rowItems.length}">
+      ${rowItems.map(item => {
         if (!item) return '';
+        const slotIdx = item.slotIdx ?? item.idx;
         const chosenP = poolById[item.pid];
         const fit = clientPosFit(chosenP || 'ЦП', item.slotPos);
         const natPos = clientNormPos(chosenP?.pos || 'ЦП');
-        const isSwapSrc = wrap._swapSrcIdx === item.slotIdx;
+        const isSwapSrc = wrap._swapSrcIdx === slotIdx;
         const isCap = roles?.captain === item.pid;
         const pFat = isAdmin ? (fFatMap?.[item.pid] || chosenP?.fatigue) : null;
         const pAvail = fAvailMap?.[item.pid] ? fAvailMap[item.pid].available : (chosenP?.available ?? true);
@@ -12616,9 +12669,9 @@ function renderInteractivePitchSlotsEditor({
           const sp = poolById[pid];
           return `<option value="${e(pid)}" ${pid === item.pid ? 'selected' : ''}>${e(shortPitchName(sp?.name || pid))} · ${e(clientPosLabel(sp || '?'))}</option>`;
         }).join('');
-        return `<div class="pitch-edit-node ${isSwapSrc ? 'is-swap-src' : ''} ${isLocked ? 'is-locked' : ''}" draggable="${isLocked ? 'false' : 'true'}" data-pitch-slot-idx="${item.slotIdx}" title="${e((chosenP?.name || item.pid) + ' · позиция ' + item.slotPos + ' (' + fit.badge + ')')}">
+        return `<div class="pitch-edit-node ${isSwapSrc ? 'is-swap-src' : ''} ${isLocked ? 'is-locked' : ''}" draggable="${isLocked ? 'false' : 'true'}" data-pitch-slot-idx="${slotIdx}" title="${e((chosenP?.name || item.pid) + ' · позиция ' + item.slotPos + ' (' + fit.badge + ')')}">
           <div class="pitch-edit-top">
-            <select class="${slotPosCls}" data-slot-idx="${item.slotIdx}" title="Позиция слота в схеме">${slotPosOpts}</select>
+            <select class="${slotPosCls}" data-slot-idx="${slotIdx}" title="Позиция слота в схеме">${slotPosOpts}</select>
             <span class="pitch-edit-fit-pill" style="background:${fit.bg};color:${fit.color};border:1px solid ${fit.border}" title="${e(fit.badge)}">${fitShort}</span>
           </div>
           <div class="pitch-edit-circle ${sideTheme} ${item.slotPos === 'ВР' ? 'gk' : ''}" style="border-color:${ringColor}${isLocked ? '' : ';touch-action:none'}" title="${isLocked ? '' : 'Потяните за кружок или нажмите для обмена'}">
@@ -12626,7 +12679,7 @@ function renderInteractivePitchSlotsEditor({
             ${isCap ? '<span class="pitch-edit-cap" title="Капитан">©</span>' : ''}
             ${isAdmin && fatReadiness !== null ? `<span class="pitch-edit-fat" style="background:${fatCol};color:#fff">${fatReadiness}%</span>` : ''}
           </div>
-          <select class="${slotPickCls} pitch-edit-player-sel" data-slot-idx="${item.slotIdx}" data-slot-pos="${e(item.slotPos)}" title="Выбрать игрока на эту позицию">${opts}</select>
+          <select class="${slotPickCls} pitch-edit-player-sel" data-slot-idx="${slotIdx}" data-slot-pos="${e(item.slotPos)}" title="Выбрать игрока на эту позицию">${opts}</select>
           ${natPos !== item.slotPos ? `<div class="pitch-edit-nat" style="${fit.severity === 'critical' || fit.severity === 'forced' ? 'color:#fde68a' : ''}">родн: ${e(clientPosLabel(chosenP || natPos))}</div>` : ''}
         </div>`;
       }).join('')}
@@ -12655,7 +12708,7 @@ function renderInteractivePitchSlotsEditor({
       </div>
     </div>
     <div class="pitch-edit-swap-slot">${renderSwapBannerHtml(wrap._swapSrcIdx)}</div>
-    <div class="pitch-edit-board ${layout.rowsTopToBottom.length >= 5 ? 'compact-rows' : ''}">
+    <div class="pitch-edit-board ${visualRows.length >= 5 ? 'compact-rows' : ''}">
       <div class="m-pitch-line-mid"></div>
       <div class="m-pitch-circle-mid"></div>
       <div class="m-pitch-box-top"></div>
@@ -14023,11 +14076,16 @@ function lineupForm(box, f, c, withT, app) {
     const normalizedFm = clientNormalizeFormationStr(box.querySelector('.fm').value);
     const fmChangedBeforeRender = normalizedFm !== clientNormalizeFormationStr(lastValidFm);
     let slotsPayload = [...box.querySelectorAll('.slot-pick')]
+      .filter(sel => Number.isFinite(Number(sel.dataset.slotIdx)))
       .sort((a, b) => Number(a.dataset.slotIdx) - Number(b.dataset.slotIdx))
-      .map(sel => ({
-        slot: box.querySelector(`.slot-pos-pick[data-slot-idx="${sel.dataset.slotIdx}"]`)?.value || sel.dataset.slotPos,
-        pid: sel.value
-      }));
+      .map(sel => {
+        const sIdx = sel.dataset.slotIdx;
+        const posSel = box.querySelector(`.slot-pos-pick[data-slot-idx="${sIdx}"]`);
+        return {
+          slot: posSel?.value || sel.dataset.slotPos,
+          pid: sel.value
+        };
+      });
     if (fmChangedBeforeRender || slotsPayload.length !== starters.length || clientAreExplicitSlotsCorrupted(slotsPayload, starters, normalizedFm, poolById)) {
       const baseSlots = fmChangedBeforeRender ? [] : currentSlots;
       slotsPayload = clientAssignSlots(normalizedFm, starters, baseSlots, poolById).map(a => ({ slot: a.slotPos, pid: a.pid }));

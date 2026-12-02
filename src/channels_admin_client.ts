@@ -651,6 +651,48 @@ async function renderAdminChannelsTab(ab: HTMLElement, _ov: any, onRefreshAdmin:
           </div>
         </div>
 
+        <!-- Статус итогов завершённых туров (Сборная тура + Таблица) -->
+        ${(data.completedRoundsStatus || []).length ? `
+        <div class="chn-panel">
+          <div class="chn-panel-head">
+            <div>
+              <h3 class="chn-panel-title">Итоги завершённых туров · Сборная тура и Таблица</h3>
+              <div class="chn-panel-sub">Отслеживание дублирования в Telegram после завершения всех матчей тура (если канал был не настроен или произошёл сбой — можно доотправить)</div>
+            </div>
+            <button type="button" class="btn sm" id="chn_resend_missing_rounds">🔄 Доотправить пропущенные</button>
+          </div>
+          <div class="wrap">
+            <table style="font-size:12.5px">
+              <thead>
+                <tr>
+                  <th class="l">Турнир</th>
+                  <th class="l">Тур</th>
+                  <th class="l">Сборная тура</th>
+                  <th class="l">Турнирная таблица</th>
+                  <th class="l">Действие</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(data.completedRoundsStatus || []).map((r: any) => `
+                  <tr>
+                    <td class="l"><b>${escHtml(r.compTitle)}</b></td>
+                    <td class="l">${escHtml(r.round)} (${r.matchCount})</td>
+                    <td class="l" style="color:${r.teamRoundAt && (!r.needsAttention || r.hasLogTeam) ? "#15803d" : "#b45309"};font-weight:700">
+                      ${r.teamRoundAt ? (r.hasLogTeam ? "✓ В канале" : "⚠ Отметка без лога") : "✗ Не отправлена"}
+                    </td>
+                    <td class="l" style="color:${r.standingsAt && (!r.needsAttention || r.hasLogStandings) ? "#15803d" : "#b45309"};font-weight:700">
+                      ${r.standingsAt ? (r.hasLogStandings ? "✓ В канале" : "⚠ Отметка без лога") : "✗ Не отправлена"}
+                    </td>
+                    <td class="l">
+                      <button type="button" class="btn alt sm" data-chn-resend-comp="${escHtml(r.comp)}" data-chn-resend-round="${escHtml(r.round)}">📢 Отправить в канал</button>
+                    </td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>` : ""}
+
         <!-- Журнал отправок -->
         <div class="chn-panel">
           <div class="chn-panel-head">
@@ -897,6 +939,26 @@ async function renderAdminChannelsTab(ab: HTMLElement, _ov: any, onRefreshAdmin:
         if (r) renderAdminChannelsTab(ab, _ov, onRefreshAdmin);
       };
     }
+
+    const resendMissingBtn = ab.querySelector<HTMLButtonElement>("#chn_resend_missing_rounds");
+    if (resendMissingBtn) {
+      resendMissingBtn.onclick = async () => {
+        const r = await act(() => api("/admin/channels/resend-round-awards", { force: false }), (d) => d?.message || "Выполнено");
+        if (r) renderAdminChannelsTab(ab, _ov, onRefreshAdmin);
+      };
+    }
+
+    ab.querySelectorAll<HTMLButtonElement>("[data-chn-resend-comp][data-chn-resend-round]").forEach((btn) => {
+      btn.onclick = async () => {
+        const comp = btn.dataset.chnResendComp;
+        const round = btn.dataset.chnResendRound;
+        const r = await act(
+          () => api("/admin/channels/resend-round-awards", { comp, round, force: true }),
+          (d) => d?.message || "Отправлено"
+        );
+        if (r) renderAdminChannelsTab(ab, _ov, onRefreshAdmin);
+      };
+    });
   }
 
   drawShell();
